@@ -54,7 +54,7 @@ struct MusicHome: View {
         .task {
             await library.scan()
             // For checks: `-music-test <steps>` (comma-separated: play, video, open, loop, sound,
-            // hook, queue) drives the player silently.
+            // hook, queue, lyrics) drives the player silently.
             if let steps = UserDefaults.standard.string(forKey: "music-test")?.split(separator: ","), !library.tracks.isEmpty {
                 player.silent = true
                 if steps.contains("video") { player.play(library.videos.map(\.id)) }
@@ -702,7 +702,7 @@ struct MiniPlayer: View {
             }
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 14))
+            .liemoGlass(in: RoundedRectangle(cornerRadius: 22))
             .overlay(alignment: .bottom) {
                 GeometryReader { g in
                     Capsule().fill(Theme.ink.opacity(0.8))

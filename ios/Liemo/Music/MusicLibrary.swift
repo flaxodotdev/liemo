@@ -477,6 +477,10 @@ enum HookFinder {
         guard reader.startReading() else { return nil }
         var s: [Float] = []
         while let buf = out.copyNextSampleBuffer() {
+            if Task.isCancelled {
+                reader.cancelReading()
+                return nil
+            }
             guard let block = CMSampleBufferGetDataBuffer(buf) else { continue }
             let n = CMBlockBufferGetDataLength(block) / 4
             let at = s.count

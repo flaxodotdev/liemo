@@ -88,7 +88,10 @@ struct QuickReelView: View {
         .sheet(item: $editing) { song in
             LyricsEditor(song: song) { updated in
                 SongLibrary.shared.update(updated)
-                if case .saved(let current) = pick, current.id == updated.id { pick = .saved(updated) }
+                if case .saved(let current) = pick, current.id == updated.id {
+                    pick = .saved(updated)
+                    if plan.words == current.plainText { fillWords() }
+                }
             }
             .preferredColorScheme(.dark)
         }
@@ -297,7 +300,7 @@ struct QuickReelView: View {
 
     private var captionsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            title("Captions", "How the words on the reel look")
+            title("Captions", nil)
             if case .saved(let s) = pick, s.hasSynced {
                 Toggle(isOn: $plan.captions) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -310,6 +313,28 @@ struct QuickReelView: View {
                     Toggle("Word by word", isOn: $plan.wordByWord).font(.system(size: 15))
                 }
             }
+            if !hasCaptionWords {
+                Toggle(isOn: $plan.glassBeatPulses) {
+                    Label("Glass beat pulses", systemImage: "waveform")
+                }
+                .tint(Theme.accent)
+            }
+            if hasCaptionWords {
+                captionAppearance
+            }
+            if hasCaptionWords || plan.glassBeatPulses {
+                captionLayout
+            }
+        }
+    }
+
+    private var hasCaptionWords: Bool {
+        if case .saved(let song) = pick, plan.captions, !song.lines.isEmpty { return true }
+        return !plan.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var captionAppearance: some View {
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Font").font(.system(size: 12)).foregroundStyle(Theme.muted)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -330,6 +355,11 @@ struct QuickReelView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var captionLayout: some View {
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Placement").font(.system(size: 12)).foregroundStyle(Theme.muted)
                 Picker("Placement", selection: $plan.placement) {
@@ -382,19 +412,19 @@ struct QuickReelView: View {
         Button(action: make) {
             Label("Make reel", systemImage: "wand.and.stars").font(.system(size: 16, weight: .semibold))
                 .frame(maxWidth: .infinity).frame(height: 50)
-                .background(ready ? Color.white : Theme.surface3, in: RoundedRectangle(cornerRadius: 14))
-                .foregroundStyle(ready ? Color.black : Theme.muted)
+                .foregroundStyle(ready ? Theme.ink : Theme.muted)
+                .liemoGlass(in: RoundedRectangle(cornerRadius: 18), tint: ready ? Theme.accent.opacity(0.46) : nil, interactive: true)
         }
         .disabled(!ready)
         .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(Theme.bg)
+        .background(.bar)
     }
 
     private func pill(_ t: String, _ icon: String, _ on: Bool) -> some View {
         Label(t, systemImage: icon).font(.system(size: 13, weight: .medium))
             .padding(.horizontal, 12).frame(height: 32)
-            .background(on ? Color.white : Theme.surface2, in: Capsule())
-            .foregroundStyle(on ? Color.black : Theme.ink)
+            .foregroundStyle(Theme.ink)
+            .liemoGlass(in: Capsule(), tint: on ? Theme.accent.opacity(0.38) : nil, interactive: true)
     }
 
     private func working(_ p: String) -> some View {
@@ -524,7 +554,11 @@ struct QuickReelView: View {
         if case .saved(let s) = pick {
             // The song's own calibration shift rides on every stamp: whatever the calibrator
             // saved is the truth for this file, not whatever LRCLIB guessed.
-            p.lyrics = s.lines.map { LyricLine(time: $0.time + s.offset, text: $0.text) }
+            p.lyrics = s.lines.map { line in
+                LyricLine(time: line.time + s.offset, text: line.text, words: line.words?.map {
+                    LyricWord(time: $0.time + s.offset, text: $0.text)
+                })
+            }
         }
         progress = "Starting…"
         let plan = p

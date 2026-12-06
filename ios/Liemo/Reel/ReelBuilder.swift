@@ -12,6 +12,7 @@ struct ReelPlan {
     var lyrics: [LyricLine] = []
     /// Captions on the reel at all: the song's lyrics when it has them, else `words`.
     var captions = true
+    var glassBeatPulses = true
     /// Words pop in one at a time (the song's stamps, or spread across the line) rather than
     /// whole lines at once.
     var wordByWord = true
@@ -28,6 +29,10 @@ struct ReelPlan {
     var align: CaptionAlign = .center
     /// How big the captions are.
     var size: CaptionSize = .medium
+
+    var usesGlassBeatPulses: Bool {
+        glassBeatPulses && (!captions || lyrics.isEmpty) && words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 /// Vertical placement of the captions.
@@ -305,6 +310,20 @@ final class ReelBuilder: @unchecked Sendable {
                         at += each
                     }
                 }
+            }
+        }
+        if plan.usesGlassBeatPulses {
+            step("Adding glass beat pulses…")
+            let firstPulse = first > 0.08 ? first : first + beat
+            let interval = beat * 2
+            for (index, at) in stride(from: firstPulse, to: plan.length - 0.12, by: interval).enumerated() {
+                var pulse = lyric("◇", project: id, size: index.isMultiple(of: 2) ? 104 : 78,
+                                  at: at, dur: min(beat * 0.75, plan.length - at), accent: false,
+                                  font: "Inter", style: .glass, place: plan.placement,
+                                  align: plan.align, sizeK: plan.size.factor)
+                pulse["glassText"] = index.isMultiple(of: 2) ? "#ffffff" : "#aaddff"
+                let added = core.call("add_text", pulse)
+                guard added.ok else { throw CoreError(message: added.text) }
             }
         }
         step("Done")

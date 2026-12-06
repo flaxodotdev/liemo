@@ -74,3 +74,17 @@ struct EngineImage: View {
         }
     }
 }
+
+
+extension View {
+    @ViewBuilder
+    func liemoGlass<S: InsettableShape>(in shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
+        } else {
+            background(.thinMaterial, in: shape)
+                .background(tint ?? .clear, in: shape)
+                .overlay { shape.strokeBorder(.white.opacity(0.13)).allowsHitTesting(false) }
+        }
+    }
+}
