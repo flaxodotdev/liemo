@@ -268,6 +268,9 @@ private struct PlaybackLyrics: View {
     let track: MusicTrack
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loaded = false
+    @State private var lookingUp = false
+    @State private var lookupAttempt = 0
+    @State private var analyzing = false
     @State private var plain = ""
     @State private var lines: [LyricLine] = []
     @State private var peaks: [Float] = []
@@ -275,7 +278,11 @@ private struct PlaybackLyrics: View {
     var body: some View {
         Group {
             if !loaded {
-                ProgressView()
+                if lookingUp {
+                    ProgressView("Finding lyrics…")
+                } else {
+                    ProgressView()
+                }
             } else if !lines.isEmpty {
                 syncedLyrics
             } else if !plain.isEmpty {
@@ -293,31 +300,76 @@ private struct PlaybackLyrics: View {
                     Text("No lyrics available")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.white.opacity(0.75))
+                    Button("Try again") { lookupAttempt += 1 }
+                        .disabled(analyzing)
+                        .font(.footnote.weight(.semibold))
                 }
                 .padding(.horizontal, 22)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .liemoGlass(in: RoundedRectangle(cornerRadius: 28))
-        .task {
-            let sidecar = track.url.deletingPathExtension().appendingPathExtension("lrc")
-            if let text = try? String(contentsOf: sidecar, encoding: .utf8) {
-                lines = SongLibrary.parseLRC(text)
+        .task(id: lookupAttempt) { await loadLyrics() }
+    }
+
+    private var cacheURL: URL {
+        URL.cachesDirectory
+            .appendingPathComponent("PlaybackLyrics", isDirectory: true)
+            .appendingPathComponent("\(track.id)-\(track.size)-\(track.modified).json")
+    }
+
+    private func loadLyrics() async {
+        loaded = false
+        defer { loaded = true; lookingUp = false }
+
+        let sidecar = track.url.deletingPathExtension().appendingPathExtension("lrc")
+        if let text = try? String(contentsOf: sidecar, encoding: .utf8) {
+            lines = SongLibrary.parseLRC(text)
+            if !lines.isEmpty { return }
+        }
+
+        let text = try? await AVURLAsset(url: track.url).load(.lyrics)
+        guard !Task.isCancelled else { return }
+        let embedded = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !embedded.isEmpty {
+            lines = SongLibrary.parseLRC(embedded)
+            if lines.isEmpty { plain = embedded }
+            return
+        }
+
+        let cache = cacheURL
+        if let data = try? Data(contentsOf: cache),
+           let cached = try? JSONDecoder().decode(SongMatcher.Fetched.self, from: data),
+           show(cached) { return }
+
+        lookingUp = true
+        let (_, lyrics) = await SongMatcher.identify(
+            url: track.url, fallbackName: track.title, fallbackArtist: track.artist,
+            duration: track.duration > 0 ? track.duration : nil
+        )
+        guard !Task.isCancelled else { return }
+        if show(lyrics) {
+            if let data = try? JSONEncoder().encode(lyrics) {
+                try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: cache, options: .atomic)
             }
-            if lines.isEmpty {
-                let text = try? await AVURLAsset(url: track.url).load(.lyrics)
-                guard !Task.isCancelled else { return }
-                let embedded = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                lines = SongLibrary.parseLRC(embedded)
-                if lines.isEmpty { plain = embedded }
-            }
+        } else {
             loaded = true
-            if lines.isEmpty, plain.isEmpty {
+            lookingUp = false
+            if peaks.isEmpty {
+                analyzing = true
+                defer { analyzing = false }
                 let analysis = await HookFinder.analyze(track.url, bins: 640)
                 guard !Task.isCancelled else { return }
                 peaks = analysis?.peaks ?? []
             }
         }
+    }
+
+    private func show(_ lyrics: SongMatcher.Fetched) -> Bool {
+        lines = lyrics.syncedLines
+        plain = lyrics.plain?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !lines.isEmpty || !plain.isEmpty
     }
 
     private var syncedLyrics: some View {

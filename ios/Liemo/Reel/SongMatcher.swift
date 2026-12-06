@@ -104,7 +104,7 @@ enum SongMatcher {
 
     // MARK: Lyrics
 
-    struct Fetched: Sendable {
+    struct Fetched: Codable, Sendable {
         let synced: String?
         let plain: String?
         var syncedLines: [LyricLine] { SongLibrary.parseLRC(synced ?? "") }
@@ -157,7 +157,7 @@ enum SongMatcher {
     private static func lrclib(_ endpoint: String, _ query: [URLQueryItem]) async throws -> [LRCResult]? {
         var parts = URLComponents(string: "https://lrclib.net/api/\(endpoint)")!
         parts.queryItems = query
-        var req = URLRequest(url: parts.url!)
+        var req = URLRequest(url: parts.url!, timeoutInterval: 8)
         req.setValue("Liemo/0.6 (https://github.com/flaxo)", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
@@ -166,15 +166,23 @@ enum SongMatcher {
         return try JSONDecoder().decode([LRCResult].self, from: data)
     }
 
-    /// Recognition and lyrics together, with a name fallback for the unrecognisable.
-    static func identify(url: URL, fallbackName: String) async -> (Match, Fetched) {
-        var match = Match(title: fallbackName, artist: "")
-        do { match = try await recognize(url: url) } catch {}
-        var lyrics = Fetched(synced: nil, plain: nil)
-        if !match.title.isEmpty {
-            let duration = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.processingFormat.sampleRate }
-            lyrics = (try? await fetchLyrics(artist: match.artist, track: match.title, duration: duration)) ?? lyrics
+    /// Recognize the audio first, then use the file's title and artist if needed.
+    static func identify(url: URL, fallbackName: String, fallbackArtist: String = "", duration: Double? = nil) async -> (Match, Fetched) {
+        let fallback = Match(title: fallbackName, artist: fallbackArtist)
+        let recognized = try? await recognize(url: url)
+        let match = recognized.flatMap { $0.title.isEmpty ? nil : $0 } ?? fallback
+        let empty = Fetched(synced: nil, plain: nil)
+        guard !Task.isCancelled else { return (match, empty) }
+
+        let length = duration ?? (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.processingFormat.sampleRate }
+        let candidates = match.title == fallback.title && match.artist == fallback.artist ? [match] : [match, fallback]
+        for candidate in candidates where !candidate.title.isEmpty {
+            guard !Task.isCancelled else { break }
+            if let lyrics = try? await fetchLyrics(artist: candidate.artist, track: candidate.title, duration: length),
+               lyrics.anyText != nil {
+                return (match, lyrics)
+            }
         }
-        return (match, lyrics)
+        return (match, empty)
     }
 }
