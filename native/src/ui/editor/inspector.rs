@@ -429,6 +429,7 @@ impl Editor {
         let kind = match c.kind {
             AssetType::Scene | AssetType::Video => "Video",
             AssetType::Image | AssetType::Photo => "Image",
+            AssetType::Overlay if c.is_effect_layer() => "Effect layer",
             AssetType::Overlay => "Overlay",
             AssetType::Text => "Text",
             AssetType::Music => "Music",
@@ -452,7 +453,17 @@ impl Editor {
             let id = id.clone();
             this.slider_field(label, format!("f-{label}"), value, min, max, step, fmt, Rc::new(move |e: &mut Editor, v| e.store.update_clip(&id, |c| *field(c) = v)), cx)
         };
-        if c.visual() {
+        if c.is_effect_layer() {
+            // No picture of its own: what it changes is set by its effects, where by its mask.
+            out.push(
+                group(Some("Effect layer"), None, false)
+                    .child(micro("Its effects change everything on the tracks below while it plays. Trim it to set how long; drag it to move it."))
+                    .child(self.keyed_slider(c, "opacity", "Strength", 0.0, 1.0, 0.01, pct, None, cx))
+                    .into_any_element(),
+            );
+            out.push(self.blend_mask_group(c, cx).into_any_element());
+            out.push(self.effect_stack(c, window, cx).into_any_element());
+        } else if c.visual() {
             let (w, h) = (crate::model::time::W() as f64, crate::model::time::H() as f64);
             let animated = ["x", "y", "scale", "rot", "opacity"].iter().filter(|p| c.keys.contains_key(**p)).count();
             out.push(
@@ -972,7 +983,7 @@ impl Editor {
             },
         );
         let n = c.effects.len();
-        let mut g = group(Some("Effects"), (n > 0).then(|| format!("{n} applied, top first")), false).child(field_row("Applies to", scope, None));
+        let mut g = group(Some("Effects"), (n > 0).then(|| format!("{n} applied, top first")), false).when(!c.is_effect_layer(), |d| d.child(field_row("Applies to", scope, None)));
         if n == 0 {
             g = g.child(micro("No effects yet. Add one below, or drag one from the Effects tab onto the clip."));
         }

@@ -141,6 +141,27 @@ fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, fram
     }
 }
 
+/// An effect layer runs its effects on what the tracks below have drawn so far and lays the
+/// result back over it: opacity and fades mix the effect in, a mask limits where it shows.
+fn draw_effect_layer(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32) {
+    if alpha <= 0.0 || !clip.effects.iter().any(|e| e.enabled) {
+        return;
+    }
+    let lt = t - clip.start;
+    let mut out = run_effects(&c.pm, &clip.effects, lt as f32, clip.dur as f32, false);
+    if let Some(m) = &clip.mask {
+        let mask = mask_alpha(clip, a.kind, m, lt, c.width(), c.height());
+        let mut mc = Canvas::from_pixmap(out);
+        mc.composite(&mask, 1.0, tiny_skia::BlendMode::DestinationIn);
+        out = mc.into_pixmap();
+    }
+    let blend = clip.blend.as_deref().map(super::canvas::blend_named).unwrap_or(tiny_skia::BlendMode::SourceOver);
+    c.save();
+    c.reset_transform();
+    c.composite(&out, alpha, blend);
+    c.restore();
+}
+
 /// Move the canvas into a clip's own space: its position, turn, scale and flips, with its motion
 /// at `lt` seconds in.
 fn place(c: &mut Canvas, clip: &Clip, kind: AssetType, lt: f64) {
@@ -324,6 +345,9 @@ pub fn draw_clip(c: &mut Canvas, clip: &Clip, t: f64, frames: &mut dyn Frames) {
         &posed
     };
     let alpha = (clip.opacity * clip_fade(clip, t)) as f32 * motion_at(clip, t - clip.start).alpha;
+    if clip.is_effect_layer() {
+        return draw_effect_layer(c, clip, &a, t, alpha);
+    }
     let (cw, ch) = (c.width(), c.height());
     let s = cw as f32 / W();
     // The asset's blend, with the text style's own blend winning for text clips.
@@ -585,7 +609,9 @@ pub fn render_frame(c: &mut Canvas, scene: &Scene, t: f64, frames: &mut dyn Fram
                 }
             }
         }
-        for w in transition_windows(&track) {
+        // Effect layers have no picture to hand over, so they never take part in transitions.
+        let pictures: Vec<&Clip> = track.iter().copied().filter(|k| !k.is_effect_layer()).collect();
+        for w in transition_windows(&pictures) {
             if t < w.from || t >= w.to {
                 continue;
             }
@@ -636,4 +662,47 @@ mod tests {
             }
         }
     }
+
+    fn picture(pm: &Pixmap, x: u32, y: u32) -> (u8, u8, u8) {
+        let p = pm.pixel(x, y).unwrap();
+        (p.red(), p.green(), p.blue())
+    }
+
+    /// An effect layer changes the tracks below it while it plays and nothing outside its span.
+    #[test]
+    fn effect_layer_applies_to_tracks_below_only_while_it_plays() {
+        let tracks = crate::model::store::default_tracks();
+        let (w, h) = (W().round() as u32, H().round() as u32);
+        let base = make_clip(&tracks, 0.0, "im-grid", Some("V1"), Some(0.0)).unwrap();
+        let layer = make_clip(&tracks, 0.0, crate::model::assets::FX_LAYER, None, Some(1.0)).unwrap();
+        assert_ne!(layer.track, "V1", "effect layers go on an overlay track");
+        assert_eq!(layer.effects.first().map(|e| e.id.as_str()), Some("negative"));
+        assert!((layer.dur - 0.5).abs() < 1e-9);
+        let shot = |clips: &[Clip], t: f64| {
+            let mut cv = Canvas::new(w, h);
+            render_frame(&mut cv, &Scene { clips, tracks: &tracks }, t, &mut NoFrames);
+            cv.into_pixmap()
+        };
+        let plain = shot(&[base.clone()], 1.2);
+        let with = shot(&[base.clone(), layer.clone()], 1.2);
+        for (x, y) in [(10, 10), (w / 2, h / 2), (w - 20, h - 30), (300, 500)] {
+            let (r, g, b) = picture(&plain, x, y);
+            let (r2, g2, b2) = picture(&with, x, y);
+            for (a, b) in [(r, r2), (g, g2), (b, b2)] {
+                assert!((255 - a as i32 - b as i32).abs() <= 2, "not a negative at {x},{y}: {a} vs {b}");
+            }
+        }
+        // Before and after its span the picture is untouched.
+        for t in [0.5, 1.6] {
+            assert_eq!(shot(&[base.clone()], t).data(), shot(&[base.clone(), layer.clone()], t).data());
+        }
+        // Half strength mixes the effect in.
+        let mut half = layer.clone();
+        half.opacity = 0.5;
+        let mixed = shot(&[base.clone(), half], 1.2);
+        let (r, _, _) = picture(&plain, w / 2, h / 2);
+        let (rm, _, _) = picture(&mixed, w / 2, h / 2);
+        assert!((rm as i32 - 128).abs() <= 3 || r == 128, "half strength should land mid-way, got {rm} from {r}");
+    }
+
 }

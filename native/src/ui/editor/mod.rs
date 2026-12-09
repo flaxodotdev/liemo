@@ -1909,7 +1909,7 @@ impl Editor {
             self.store
                 .clips
                 .iter()
-                .filter(|c| c.visual() && c.kind != AssetType::Text && c.start <= t && t < c.start + c.dur)
+                .filter(|c| c.visual() && !matches!(c.kind, AssetType::Text | AssetType::Overlay) && c.start <= t && t < c.start + c.dur)
                 .max_by_key(|c| self.store.tracks.iter().position(|tr| tr.id == c.track).map(|i| usize::MAX - i).unwrap_or(0))
                 .map(|c| c.id.clone())
         });

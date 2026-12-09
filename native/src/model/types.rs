@@ -467,6 +467,10 @@ impl Clip {
     pub fn visual(&self) -> bool {
         !self.kind.is_audio()
     }
+    /// Whether this is an effect layer, whose effects apply to the tracks below it.
+    pub fn is_effect_layer(&self) -> bool {
+        self.asset == crate::model::assets::FX_LAYER
+    }
 
     /// Whether the inspector / Image tools offer source crop for this clip.
     pub fn croppable(&self) -> bool {
@@ -702,6 +706,9 @@ pub fn clip_fade(c: &Clip, t: f64) -> f64 {
 
 /// Whether a clip's effects stay on its own shape rather than the whole frame.
 pub fn effects_on_object(c: &Clip) -> bool {
+    if c.is_effect_layer() {
+        return false;
+    }
     if let Some(s) = c.fx_scope {
         return s == FxScope::Clip;
     }

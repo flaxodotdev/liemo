@@ -251,7 +251,8 @@ pub fn make_clip(tracks: &[Track], time: f64, asset_id: &str, track_id: Option<&
         opacity: if a.kind == AssetType::Overlay && a.blend != Some("source-over") { 0.7 } else { 1.0 },
         transition: None,
         fx_scope: None,
-        effects: vec![],
+        // An effect layer starts as a negative flash, so it shows what it does straight away.
+        effects: if asset_id == crate::model::assets::FX_LAYER { crate::fx::registry::make_clip_effect("negative", 1.0).into_iter().collect() } else { vec![] },
         fade_in: 0.0,
         fade_out: 0.0,
         volume: if a.kind == AssetType::Music { 0.7 } else { 1.0 },

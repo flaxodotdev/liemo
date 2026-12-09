@@ -24,7 +24,9 @@ it -> render_frame to look at the result -> export. When Liemo is open, edits sh
 Material: list_library has sample footage (scenes), shader backgrounds, stills, overlays (light leaks, grain...), built-in music \
 and text styles; add any of them with add_clip. import_media brings in the user's own video, audio and image files (absolute \
 paths). add_text puts titles on T1; text can use bundled fonts or any font installed on the Mac (list_library kind font), and \
-blend invert keeps text readable on any footage.
+blend invert keeps text readable on any footage. The fx-layer overlay is an effect layer (adjustment layer): add_clip it on an \
+overlay track over the moment, give it effects with apply_effect, and they change everything below it for as long as it lasts \
+(it starts with the negative effect, a short flash). Opacity sets its strength, fades ease it in and out.
 
 Look (visual clips): apply_effect stacks effects; list_effects shows every one with its parameters. Groups: Instagram filters; \
 colour scale (scale-red, scale-blue, scale-violet... turns the picture into one colour from black through the colour to its \

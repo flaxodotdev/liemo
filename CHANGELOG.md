@@ -4,6 +4,12 @@ What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
 ## Unreleased
 
+## 0.10.6
+
+### New
+- **Effect layer**: an Overlays card you place on a lane above your footage like any clip. Its effects change everything below it for as long as it lasts, so a split-second flash can be trimmed and dragged anywhere. It starts as a 0.5 s negative flick; Strength, fades and masks shape it.
+- **Negative** effect: flips every colour, on any clip or effect layer.
+
 ## 0.10.5
 
 ### Better

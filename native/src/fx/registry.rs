@@ -435,6 +435,8 @@ pub fn effects() -> &'static Vec<EffectDef> {
             def("infrared", "Infrared", Stylize, En::GradientMap, &[("map", s("infrared")), ("contrast", n(1.1))], map_params()),
             def("threshold", "Threshold", Stylize, En::Threshold, &[("level", n(0.5)), ("dark", s("#000000")), ("light", s("#ffffff"))],
                 vec![range("level", "Level", 0.05, 0.95, 0.01, ""), color("dark", "Dark"), color("light", "Light")]),
+            // Every channel flipped: a photographic negative.
+            def("negative", "Negative", Stylize, En::Solarize, &[("threshold", n(-1.0))], vec![]),
             def("solarize", "Solarize", Stylize, En::Solarize, &[("threshold", n(0.5))], vec![range("threshold", "Threshold", 0.0, 1.0, 0.01, "")]),
             def("glow", "Glow", Stylize, En::Glow, &[("strength", n(0.7)), ("radius", n(18.0))], vec![range("strength", "Strength", 0.0, 1.5, 0.01, ""), range("radius", "Radius", 2.0, 60.0, 1.0, "px")]),
             // Retro

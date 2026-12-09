@@ -383,7 +383,7 @@ fn keyframe_and_trim_tools() {
 fn overlays_stack_and_text_layers_between_them() {
     let made = tool("create_project", json!({ "template": "blank", "name": "Layers" })).or_else(|_| tool("create_project", json!({ "name": "Layers" }))).unwrap();
     let id = made["id"].as_str().unwrap().to_string();
-    let ov = crate::model::assets::overlays().into_iter().next().unwrap().id;
+    let ov = "ov-leak".to_string();
     // Two overlays at the same moment: the second goes on a new track in front, not after the first.
     let a = tool("add_clip", json!({ "project": id, "asset": ov, "start": 1.0 })).unwrap();
     let b = tool("add_clip", json!({ "project": id, "asset": ov, "start": 1.0 })).unwrap();
@@ -406,7 +406,7 @@ fn overlays_stack_and_text_layers_between_them() {
 #[test]
 fn dropping_on_a_busy_overlay_track_layers_above_it() {
     let mut st = crate::model::store::Store::new("t".into(), vec![], default_tracks(), vec![]);
-    let ov = crate::model::assets::overlays().into_iter().next().unwrap().id;
+    let ov = "ov-leak".to_string();
     st.add_clip(&ov, Some("V2"), Some(2.0)).unwrap();
     // A free stretch of V2 takes the drop itself.
     assert_eq!(st.stack_target("V2", 20.0, 3.0), "V2");
@@ -461,7 +461,7 @@ fn video_dropped_on_still_stays_under_it_without_changing_still_framing() {
 #[test]
 fn repositioning_an_overlay_onto_a_busy_span_places_on_top() {
     let mut st = crate::model::store::Store::new("t".into(), vec![], default_tracks(), vec![]);
-    let ov = crate::model::assets::overlays().into_iter().next().unwrap().id;
+    let ov = "ov-leak".to_string();
     let a = st.add_clip_exact(&ov, Some("V2"), 0.0).unwrap();
     let b = st.add_clip_exact(&ov, Some("V2"), 10.0).unwrap();
     // Slide B onto A's span — must stack onto a new overlay track, not push A along.

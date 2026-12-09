@@ -489,10 +489,22 @@ pub fn images() -> Vec<Asset> {
     ]
 }
 
+/// The effect layer: a clip with no picture of its own. Its effects change everything on the
+/// tracks below it, for as long as it lasts (an adjustment layer).
+pub const FX_LAYER: &str = "fx-layer";
+/// Library card for the effect layer: half the picture inverted. Never drawn in a frame.
+fn fx_layer(c: &mut Canvas, _: f32) {
+    c.save();
+    c.set_blend(tiny_skia::BlendMode::Difference);
+    c.fill_rect_color(W() / 2.0, 0.0, W() / 2.0, H(), hex("#ffffff"));
+    c.restore();
+}
+
 pub fn overlays() -> Vec<Asset> {
     use AssetType::Overlay;
     let o = |id: &str, name: &str, sub: &str, blend: &'static str, draw: DrawFn| Asset { blend: Some(blend), ..Asset::drawn(id, Overlay, name, sub, 6.0, draw) };
     vec![
+        Asset { dur: 0.5, ..o(FX_LAYER, "Effect layer", "Effects on everything below", "source-over", fx_layer) },
         o("ov-leak", "Light leak", "Screen blend", "screen", leak),
         o("ov-grain", "Film grain", "Overlay blend", "overlay", grain),
         o("ov-letterbox", "Letterbox 2.39:1", "Cinema bars", "source-over", letterbox),
