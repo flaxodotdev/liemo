@@ -4,7 +4,7 @@ What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
 ## Unreleased
 
-## 0.10.2
+## 0.10.3
 
 ### New
 - **Cine3 timeline handoff**: export an OpenTimelineIO cut from desktop with `liemo cine3-export`, or share it from the iPhone, iPad and Android project menus. Media paths and source timing are included; Liemo-specific effects and text are carried as metadata for recreation in Cine3.
