@@ -195,7 +195,148 @@ impl Editor {
         self.store.toast(format!("LUT {} applied", crate::media::import::file_name(path)));
     }
 
-    /// Blend mode and mask for a picture clip.
+    /// Explicit rect mask for corner presets — never `Mask::default()` (ellipse + feather).
+    fn corners_mask(radius: f64, square: bool) -> Mask {
+        let (fw, fh) = (crate::model::time::W() as f64, crate::model::time::H() as f64);
+        let (w, h) = if square {
+            let s = fw.min(fh) * 0.75;
+            (s, s)
+        } else {
+            (fw, fh)
+        };
+        Mask { shape: "rect".into(), x: 0.0, y: 0.0, w, h, rot: 0.0, feather: 0.0, radius, invert: false }
+    }
+
+    /// Apply a corner preset: None (zero radius, keep mask), Round, Pill, or Circle.
+    pub(super) fn apply_corner_preset(&mut self, id: &str, preset: &str) {
+        self.store.commit();
+        let mut notes: Vec<&str> = vec![];
+        self.store.update_clip(id, |c| {
+            match preset {
+                "none" => {
+                    if let Some(m) = c.mask.as_mut() {
+                        m.radius = 0.0;
+                    }
+                }
+                "round" | "pill" | "circle" => {
+                    let square = preset == "circle";
+                    let mut m = match c.mask.clone() {
+                        Some(mut m) => {
+                            if m.shape != "rect" {
+                                notes.push("Switched mask to rectangle for rounded corners");
+                            }
+                            if m.feather > 0.0 {
+                                notes.push("Cleared feather for corners");
+                            }
+                            m.shape = "rect".into();
+                            m.feather = 0.0;
+                            if square {
+                                let s = m.w.min(m.h);
+                                if (m.w - s).abs() > 0.5 || (m.h - s).abs() > 0.5 {
+                                    notes.push("Squared the mask for a circle");
+                                }
+                                m.w = s;
+                                m.h = s;
+                            }
+                            m
+                        }
+                        None => {
+                            let r = if preset == "round" {
+                                (crate::model::time::W().min(crate::model::time::H()) as f64 * 0.08).max(24.0)
+                            } else {
+                                0.0
+                            };
+                            Self::corners_mask(r, square)
+                        }
+                    };
+                    if preset == "pill" || preset == "circle" {
+                        m.radius = m.w.min(m.h) / 2.0;
+                    } else if preset == "round" && m.radius <= 0.0 {
+                        m.radius = (m.w.min(m.h) * 0.08).max(24.0);
+                    }
+                    c.mask = Some(m);
+                }
+                _ => {}
+            }
+        });
+        for n in notes {
+            self.store.toast(n);
+        }
+    }
+
+    /// Flip H / V buttons for the Transform group.
+    pub(super) fn flip_row(&self, c: &Clip, cx: &mut Context<Self>) -> Div {
+        let (fh, fv) = c.motion.as_ref().map(|m| (m.flip_h, m.flip_v)).unwrap_or((false, false));
+        let id = c.id.clone();
+        let mk = |key: &'static str, label: &'static str, on: bool, set: fn(&mut Motion, bool)| {
+            let id = id.clone();
+            button(SharedString::from(format!("flip-{key}-{}", c.id)), if on { Variant::Primary } else { Variant::Secondary }, 28.)
+                .text_size(px(12.))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.commit();
+                    this.store.update_clip(&id, |c| {
+                        let mut m = c.motion.clone().unwrap_or_default();
+                        let next = !on;
+                        set(&mut m, next);
+                        c.motion = if m == Motion::default() { None } else { Some(m) };
+                    });
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        field_row(
+            "Flip",
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(mk("h", "Horizontal", fh, |m, v| m.flip_h = v))
+                .child(mk("v", "Vertical", fv, |m, v| m.flip_v = v)),
+            None,
+        )
+    }
+
+    /// Source crop L/R/T/B for Photo / Video / Image.
+    pub(super) fn crop_group(&self, c: &Clip, cx: &mut Context<Self>) -> Div {
+        let crop = c.crop.clone().unwrap_or_default().clamped();
+        let id = c.id.clone();
+        let set = |edge: &'static str| -> Apply {
+            let id = id.clone();
+            Rc::new(move |e: &mut Editor, v| {
+                e.store.update_clip(&id, |c| {
+                    let mut cr = c.crop.clone().unwrap_or_default();
+                    match edge {
+                        "left" => cr.left = v,
+                        "right" => cr.right = v,
+                        "top" => cr.top = v,
+                        "bottom" => cr.bottom = v,
+                        _ => {}
+                    }
+                    let cr = cr.clamped();
+                    c.crop = (!cr.is_identity()).then_some(cr);
+                });
+            })
+        };
+        let pct_edge = |v: f64| format!("{}%", (v * 100.0).round());
+        let status = (!crop.is_identity()).then(|| "Cropped".to_string());
+        let mut g = group(Some("Crop"), status, false)
+            .child(self.slider_field("Left", format!("crop-l-{}", c.id), crop.left, 0.0, 0.9, 0.01, pct_edge, set("left"), cx))
+            .child(self.slider_field("Right", format!("crop-r-{}", c.id), crop.right, 0.0, 0.9, 0.01, pct_edge, set("right"), cx))
+            .child(self.slider_field("Top", format!("crop-t-{}", c.id), crop.top, 0.0, 0.9, 0.01, pct_edge, set("top"), cx))
+            .child(self.slider_field("Bottom", format!("crop-b-{}", c.id), crop.bottom, 0.0, 0.9, 0.01, pct_edge, set("bottom"), cx))
+            .child(micro("Cuts into the source before it fills the frame. Distinct from mask corners and from scale."));
+        if !crop.is_identity() {
+            let id = c.id.clone();
+            g = g.child(button(SharedString::from(format!("crop-reset-{}", c.id)), Variant::Ghost, 28.).text_size(px(12.)).child("Reset crop").on_click(cx.listener(move |this, _, _, cx| {
+                this.store.commit();
+                this.store.update_clip(&id, |c| c.crop = None);
+                cx.notify();
+            })));
+        }
+        g
+    }
+
+    /// Blend mode and mask for a picture clip, with corner presets.
     pub(super) fn blend_mask_group(&self, c: &Clip, cx: &mut Context<Self>) -> Div {
         let cur = c.blend.clone().unwrap_or_else(|| "normal".into());
         let label_now = BLEND_MODES.iter().find(|(k, _)| *k == cur).map(|(_, l)| *l).unwrap_or("Normal");
@@ -230,9 +371,33 @@ impl Editor {
                 cx.notify();
             })
         });
+        let radius = c.mask.as_ref().map(|m| m.radius).unwrap_or(0.0);
+        let shape_is_rect = c.mask.as_ref().map(|m| m.shape == "rect").unwrap_or(false);
+        let half = c.mask.as_ref().map(|m| m.w.min(m.h) / 2.0).unwrap_or(0.0);
+        let preset_on = |name: &str| -> bool {
+            match name {
+                "none" => radius <= 0.5,
+                "pill" | "circle" => shape_is_rect && half > 0.0 && (radius - half).abs() < 1.0 && (name != "circle" || c.mask.as_ref().map(|m| (m.w - m.h).abs() < 0.5).unwrap_or(false)),
+                "round" => shape_is_rect && radius > 0.5 && (radius - half).abs() >= 1.0,
+                _ => false,
+            }
+        };
+        let corners = div().flex().flex_wrap().gap(px(6.)).children([("none", "None"), ("round", "Round"), ("pill", "Pill"), ("circle", "Circle")].into_iter().map(|(k, l)| {
+            let id = c.id.clone();
+            let on = preset_on(k);
+            button(SharedString::from(format!("corner-{k}-{}", c.id)), if on { Variant::Primary } else { Variant::Secondary }, 28.)
+                .text_size(px(12.))
+                .child(l)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_corner_preset(&id, k);
+                    cx.notify();
+                }))
+                .into_any_element()
+        }));
         let mut g = group(Some("Blend & mask"), c.mask.as_ref().map(|_| "Masked".to_string()), false)
             .child(field_row("Blend", self.select("f-blend", label_now, entries, cx), None))
-            .child(field_row("Mask", seg, None));
+            .child(field_row("Mask", seg, None))
+            .child(div().flex().flex_col().gap_2().child(label("Corners")).child(corners));
         if let Some(m) = &c.mask {
             let (w, h) = (crate::model::time::W() as f64, crate::model::time::H() as f64);
             let ed = cx.entity();
@@ -257,7 +422,7 @@ impl Editor {
                 .child(self.keyed_slider(c, "mask.h", "Height", 8.0, h * 1.5, 1.0, |v| format!("{}", v.round()), None, cx))
                 .child(self.keyed_slider(c, "mask.rot", "Rotation", -180.0, 180.0, 1.0, |v| format!("{}°", v.round()), None, cx))
                 .child(self.keyed_slider(c, "mask.feather", "Feather", 0.0, 200.0, 1.0, |v| format!("{}", v.round()), None, cx))
-                .when(m.shape == "rect", |d| d.child(self.keyed_slider(c, "mask.radius", "Corners", 0.0, 300.0, 1.0, |v| format!("{}", v.round()), None, cx)))
+                .when(m.shape == "rect", |d| d.child(self.keyed_slider(c, "mask.radius", "Corner radius", 0.0, 300.0, 1.0, |v| format!("{}", v.round()), None, cx)))
                 .child(micro("Keyframe the mask to follow something as it moves. The mask moves with the clip's transform."));
         }
         g

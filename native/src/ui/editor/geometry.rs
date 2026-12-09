@@ -1,6 +1,7 @@
 // Where each clip sits on the 1280×720 canvas, so the preview can be clicked, dragged, scaled and
 // rotated directly. Mirrors the transforms in the compositor.
 
+use crate::model::assets::asset;
 use crate::model::time::{H, W};
 use crate::model::types::*;
 use crate::render::textclip::{text_rect, Rect};
@@ -18,8 +19,37 @@ pub struct BoxR {
 pub fn local_rect(c: &Clip) -> Rect {
     match &c.text {
         Some(t) => text_rect(t),
-        None => Rect { x: 0.0, y: 0.0, w: W(), h: H() },
+        None => picture_local_rect(c),
     }
+}
+
+/// Match compositor placement: V1 photos/videos cover-fill the frame; on other tracks the whole
+/// picture is letterboxed — selection handles must hug that picture, not the empty bars.
+fn picture_local_rect(c: &Clip) -> Rect {
+    let full = Rect { x: 0.0, y: 0.0, w: W(), h: H() };
+    let Some(a) = asset(&c.asset) else { return full };
+    let (sw, sh) = match a.kind {
+        AssetType::Photo => a
+            .bitmap
+            .as_ref()
+            .map(|b| (b.width() as f32, b.height() as f32))
+            .or_else(|| a.media.as_ref().map(|m| (m.width.max(1) as f32, m.height.max(1) as f32))),
+        AssetType::Video | AssetType::Image | AssetType::Scene => {
+            a.media.as_ref().map(|m| (m.width.max(1) as f32, m.height.max(1) as f32))
+        }
+        _ => None,
+    }
+    .unwrap_or((W(), H()));
+    if sw <= 1.0 || sh <= 1.0 {
+        return full;
+    }
+    let cover = c.track == "V1" && matches!(c.kind, AssetType::Photo | AssetType::Video | AssetType::Scene);
+    if cover {
+        return full;
+    }
+    let k = (W() / sw).min(H() / sh);
+    let (dw, dh) = (sw * k, sh * k);
+    Rect { x: (W() - dw) / 2.0, y: (H() - dh) / 2.0, w: dw, h: dh }
 }
 
 /// Map a local point through the clip's transform: translate to centre + offset, rotate, scale.

@@ -1,8 +1,8 @@
 // The preview: the composited frame, direct manipulation on top of it (click to select, drag to
 // move, corners to scale, the round handle to rotate), safe-area guides and the transport.
 
-use super::geometry::{clip_box, corners, hit_test};
-use super::{DropTarget, Editor};
+use super::geometry::{clip_box, corners, hit_test, to_canvas};
+use super::{CropEdge, DropTarget, Editor, EditorPage, ImageTool};
 use crate::model::time::{tc, FPS, H, W};
 use crate::model::types::Clip;
 use gpui_component::button::ButtonVariants;
@@ -191,6 +191,18 @@ impl Editor {
         panel()
             .flex_1()
             .min_w_0()
+            .when(self.page == EditorPage::Image, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
+                        .pt(px(8.))
+                        .child(self.render_image_rail(cx))
+                        .when(self.image_tool == ImageTool::Round, |d| d.child(self.render_round_presets(cx))),
+                )
+            })
             .child(
                 div()
                     .id("stage-wrap")
@@ -576,6 +588,58 @@ impl Editor {
                 );
             }
         }
+        // Interactive source-crop handles (Image page Crop tool).
+        if self.image_tool == ImageTool::Crop {
+            if let Some(c) = visible.as_ref().filter(|c| c.croppable() && c.rot.abs() <= 0.5) {
+                let crop = c.crop.clone().unwrap_or_default().clamped();
+                let (x0, y0) = (crop.left as f32 * W(), crop.top as f32 * H());
+                let (x1, y1) = (W() * (1.0 - crop.right as f32), H() * (1.0 - crop.bottom as f32));
+                let corners_pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+                let canvas_pts: Vec<(f32, f32)> = corners_pts.iter().map(|(x, y)| to_canvas(c, *x, *y)).collect();
+                // Dim outside the kept region.
+                let (l, t, r, btm) = (canvas_pts[0].0.min(canvas_pts[1].0).min(canvas_pts[2].0).min(canvas_pts[3].0) * k, canvas_pts[0].1.min(canvas_pts[1].1).min(canvas_pts[2].1).min(canvas_pts[3].1) * k, canvas_pts[0].0.max(canvas_pts[1].0).max(canvas_pts[2].0).max(canvas_pts[3].0) * k, canvas_pts[0].1.max(canvas_pts[1].1).max(canvas_pts[2].1).max(canvas_pts[3].1) * k);
+                layer = layer
+                    .child(div().absolute().left_0().top_0().w(px(l.max(0.0))).h(px(sh)).bg(black_overlay(0.45)))
+                    .child(div().absolute().left(px(r)).top_0().right_0().h(px(sh)).bg(black_overlay(0.45)))
+                    .child(div().absolute().left(px(l)).top_0().w(px((r - l).max(0.0))).h(px(t.max(0.0))).bg(black_overlay(0.45)))
+                    .child(div().absolute().left(px(l)).top(px(btm)).w(px((r - l).max(0.0))).bottom_0().bg(black_overlay(0.45)))
+                    .child(div().absolute().left(px(l)).top(px(t)).w(px((r - l).max(0.0))).h(px((btm - t).max(0.0))).border_1().border_color(ink()));
+                let edges = [
+                    (CropEdge::Nw, canvas_pts[0], gpui::CursorStyle::ResizeUpLeftDownRight),
+                    (CropEdge::Ne, canvas_pts[1], gpui::CursorStyle::ResizeUpRightDownLeft),
+                    (CropEdge::Se, canvas_pts[2], gpui::CursorStyle::ResizeUpLeftDownRight),
+                    (CropEdge::Sw, canvas_pts[3], gpui::CursorStyle::ResizeUpRightDownLeft),
+                    (CropEdge::Top, ((canvas_pts[0].0 + canvas_pts[1].0) / 2.0, canvas_pts[0].1), gpui::CursorStyle::ResizeUpDown),
+                    (CropEdge::Right, (canvas_pts[1].0, (canvas_pts[1].1 + canvas_pts[2].1) / 2.0), gpui::CursorStyle::ResizeLeftRight),
+                    (CropEdge::Bottom, ((canvas_pts[2].0 + canvas_pts[3].0) / 2.0, canvas_pts[2].1), gpui::CursorStyle::ResizeUpDown),
+                    (CropEdge::Left, (canvas_pts[0].0, (canvas_pts[0].1 + canvas_pts[3].1) / 2.0), gpui::CursorStyle::ResizeLeftRight),
+                ];
+                for (i, (edge, p, cur)) in edges.into_iter().enumerate() {
+                    layer = layer.child(
+                        div()
+                            .id(("crop-handle", i))
+                            .absolute()
+                            .left(px(inside(p.0 * k, 5., sw - 5.) - 5.))
+                            .top(px(inside(p.1 * k, 5., sh - 5.) - 5.))
+                            .size(px(10.))
+                            .rounded(px(2.))
+                            .border_1()
+                            .border_color(ink())
+                            .bg(signal())
+                            .cursor(cur)
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.start_stage_crop(edge, ev.position, ev.modifiers, cx);
+                            })),
+                    );
+                }
+                layer = layer.child(
+                    div().absolute().top(px(8.)).left_0().right_0().flex().justify_center().child(
+                        div().rounded_full().bg(black_overlay(0.75)).px_3().py(px(4.)).text_size(px(12.)).text_color(ink()).child("Drag edges to crop · Shift locks aspect · double-click to reset"),
+                    ),
+                );
+            }
+        }
         let ed = cx.entity();
         layer.context_menu(move |menu, window, cx| {
             if ed.read(cx).store.selected.is_none() {
@@ -587,6 +651,16 @@ impl Editor {
 
     fn stage_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.stage_point(ev.position) else { return };
+        // Double-click inside the crop rect resets source crop.
+        if self.image_tool == ImageTool::Crop && ev.click_count >= 2 {
+            if let Some(c) = self.store.selected_clip().cloned().filter(|c| c.croppable()) {
+                self.store.commit();
+                self.store.update_clip(&c.id, |k| k.crop = None);
+                self.readout = Some("Crop reset".into());
+                cx.notify();
+                return;
+            }
+        }
         if self.snap_mode {
             self.snap_drag = Some((p, p));
             cx.notify();

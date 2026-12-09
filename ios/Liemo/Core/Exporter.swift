@@ -24,8 +24,16 @@ enum ExportError: LocalizedError {
 
 final class Exporter: @unchecked Sendable {
     private let engine = Core.shared.engine
+    private let cancellationLock = NSLock()
     private var cancelled = false
-    func cancel() { cancelled = true }
+
+    func cancel() {
+        cancellationLock.withLock { cancelled = true }
+    }
+
+    private func checkCancellation() throws {
+        if cancellationLock.withLock({ cancelled }) { throw ExportError.cancelled }
+    }
 
     /// Writes the movie and returns its file.
     func run(doc: ProjectDoc, settings: ExportSettings, progress: @escaping @Sendable (Double) -> Void) throws -> URL {
@@ -38,6 +46,16 @@ final class Exporter: @unchecked Sendable {
 
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Liemo-\(UUID().uuidString).mp4")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        defer {
+            if writer.status != .completed {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        func writerError(_ fallback: String) -> ExportError {
+            .writer(writer.error?.localizedDescription ?? fallback)
+        }
         let hevc = settings.resolution > 1080
         let bitrate = Double(w * h * settings.fps) * (hevc ? 0.07 : 0.1)
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -57,6 +75,7 @@ final class Exporter: @unchecked Sendable {
             kCVPixelBufferWidthKey as String: w,
             kCVPixelBufferHeightKey as String: h,
         ])
+        guard writer.canAdd(video) else { throw writerError("The video settings are unsupported.") }
         writer.add(video)
 
         let mix = engine.renderAudioRange(start: 0, stop: duration)
@@ -66,74 +85,114 @@ final class Exporter: @unchecked Sendable {
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000,
             ])
             a.expectsMediaDataInRealTime = false
+            guard writer.canAdd(a) else { throw writerError("The audio settings are unsupported.") }
             writer.add(a)
             audio = a
         }
 
-        guard writer.startWriting() else { throw ExportError.writer(writer.error?.localizedDescription ?? "unknown") }
+        try checkCancellation()
+        guard writer.startWriting() else { throw writerError("Could not start encoding.") }
         writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else { throw writerError("Could not create video buffers.") }
 
         let frames = Int((duration * Double(settings.fps)).rounded(.up))
-        let audioFrames = mix.count / 2
+        let audioFrames = audio == nil ? 0 : mix.count / 2
+        var videoPos = 0
         var audioPos = 0
-        let chunk = 4800
-        var asbd = AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
-                                               mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-                                               mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
-        var afmt: CMAudioFormatDescription?
-        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &afmt)
 
-        func wait(_ input: AVAssetWriterInput) throws {
-            while !input.isReadyForMoreMediaData {
-                if cancelled { throw ExportError.cancelled }
-                if writer.status == .failed { throw ExportError.writer(writer.error?.localizedDescription ?? "failed") }
-                usleep(2000)
+        var audioFormat: CMAudioFormatDescription?
+        if audio != nil {
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8,
+                mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0
+            )
+            let status = CMAudioFormatDescriptionCreate(
+                allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
+                magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &audioFormat
+            )
+            guard status == noErr, audioFormat != nil else { throw writerError("Could not prepare audio.") }
+        }
+
+        func appendAudio(to input: AVAssetWriterInput, format: CMAudioFormatDescription) throws {
+            let count = min(4800, audioFrames - audioPos)
+            let bytes = count * 8
+            var block: CMBlockBuffer?
+            let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+                allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil,
+                customBlockSource: nil, offsetToData: 0, dataLength: bytes,
+                flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+            )
+            guard blockStatus == noErr, let block else { throw writerError("Could not allocate an audio buffer.") }
+            let copyStatus = mix.withUnsafeBytes { raw in
+                CMBlockBufferReplaceDataBytes(with: raw.baseAddress! + audioPos * 8, blockBuffer: block,
+                                              offsetIntoDestination: 0, dataLength: bytes)
+            }
+            guard copyStatus == noErr else { throw writerError("Could not fill an audio buffer.") }
+            var sample: CMSampleBuffer?
+            let sampleStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: count,
+                presentationTimeStamp: CMTime(value: CMTimeValue(audioPos), timescale: 48000),
+                packetDescriptions: nil, sampleBufferOut: &sample
+            )
+            guard sampleStatus == noErr, let sample, input.append(sample) else {
+                throw writerError("Could not encode an audio sample at frame \(audioPos).")
+            }
+            audioPos += count
+            if audioPos == audioFrames { input.markAsFinished() }
+        }
+
+        func appendVideo() throws {
+            let time = CMTime(value: CMTimeValue(videoPos), timescale: CMTimeScale(settings.fps))
+            guard let frame = engine.renderFrame(time: time.seconds, max: long) else {
+                throw writerError("Could not render video frame \(videoPos + 1).")
+            }
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+                  let buffer else { throw writerError("Could not allocate a video buffer.") }
+            copy(frame, into: buffer, w: w, h: h)
+            try checkCancellation()
+            guard adaptor.append(buffer, withPresentationTime: time) else {
+                throw writerError("Could not encode video frame \(videoPos + 1).")
+            }
+            videoPos += 1
+            if videoPos == frames { video.markAsFinished() }
+            progress(Double(videoPos) / Double(frames))
+        }
+
+        // AVAssetWriter can pause either track until it gets data from the other one.
+        // Keep feeding whichever tracks are ready so neither can block the other.
+        var lastAppend = DispatchTime.now().uptimeNanoseconds
+        while videoPos < frames || audioPos < audioFrames {
+            try checkCancellation()
+            guard writer.status == .writing else { throw writerError("Encoding stopped.") }
+            let previousVideo = videoPos
+            let previousAudio = audioPos
+            if let audio, let audioFormat, audioPos < audioFrames, audio.isReadyForMoreMediaData {
+                try autoreleasepool { try appendAudio(to: audio, format: audioFormat) }
+            }
+            if videoPos < frames, video.isReadyForMoreMediaData {
+                try autoreleasepool { try appendVideo() }
+            }
+            let now = DispatchTime.now().uptimeNanoseconds
+            if previousVideo != videoPos || previousAudio != audioPos {
+                lastAppend = now
+            } else {
+                guard now - lastAppend < 30_000_000_000 else { throw writerError("The encoder stopped accepting samples.") }
+                Thread.sleep(forTimeInterval: 0.002)
             }
         }
 
-        /// Audio up to `until` seconds, so the writer gets both streams interleaved.
-        func feedAudio(until: Double) throws {
-            guard let a = audio, let afmt else { return }
-            let limit = min(audioFrames, Int(until * 48000))
-            while audioPos < limit {
-                try wait(a)
-                let n = min(chunk, audioFrames - audioPos)
-                let bytes = n * 8
-                var block: CMBlockBuffer?
-                CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
-                guard let block else { break }
-                mix.withUnsafeBytes { raw in
-                    _ = CMBlockBufferReplaceDataBytes(with: raw.baseAddress! + audioPos * 8, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
-                }
-                var sb: CMSampleBuffer?
-                CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: afmt, sampleCount: n,
-                                                                     presentationTimeStamp: CMTime(value: CMTimeValue(audioPos), timescale: 48000),
-                                                                     packetDescriptions: nil, sampleBufferOut: &sb)
-                if let sb { a.append(sb) }
-                audioPos += n
-            }
+        try checkCancellation()
+        let finished = DispatchSemaphore(value: 0)
+        writer.finishWriting { finished.signal() }
+        let deadline = DispatchTime.now() + .seconds(120)
+        while finished.wait(timeout: .now() + .milliseconds(100)) == .timedOut {
+            try checkCancellation()
+            guard DispatchTime.now() < deadline else { throw writerError("The encoder timed out while saving the video.") }
         }
-
-        for i in 0..<frames {
-            if cancelled { writer.cancelWriting(); throw ExportError.cancelled }
-            let t = Double(i) / Double(settings.fps)
-            try feedAudio(until: t + 0.5)
-            guard let f = engine.renderFrame(time: t, max: long), let pool = adaptor.pixelBufferPool else { continue }
-            var pb: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-            guard let pb else { continue }
-            copy(f, into: pb, w: w, h: h)
-            try wait(video)
-            adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(settings.fps)))
-            progress(Double(i + 1) / Double(frames))
-        }
-        try feedAudio(until: .infinity)
-        video.markAsFinished()
-        audio?.markAsFinished()
-        let sem = DispatchSemaphore(value: 0)
-        writer.finishWriting { sem.signal() }
-        sem.wait()
-        guard writer.status == .completed else { throw ExportError.writer(writer.error?.localizedDescription ?? "failed") }
+        guard writer.status == .completed else { throw writerError("Could not finish saving the video.") }
         return url
     }
 

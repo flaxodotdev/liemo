@@ -1,10 +1,12 @@
-// Projects live in ~/Library/Application Support/Liemo: one JSON file per project plus a card
-// thumbnail, and one record per imported media file (pointing at the file where it is).
+// Projects live in ~/Library/Application Support/Rayna (or Liemo): one JSON file per project plus a
+// card thumbnail, and one record per imported media file. Imports are copied into `imports/` so
+// TemporaryItems screenshots and moved files keep working after relaunch.
 
 use crate::model::store::{default_tracks, project_end, sample_clips};
 use crate::model::types::{AssetType, Clip, Track};
 use crate::render::canvas::to_straight;
 use anyhow::Result;
+use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tiny_skia::Pixmap;
@@ -174,6 +176,40 @@ pub fn project_thumb_path(id: &str) -> PathBuf {
 pub fn media_thumb_path(id: &str) -> PathBuf {
     media_dir().join(format!("{id}.jpg"))
 }
+fn imports_dir() -> PathBuf {
+    root().join("imports")
+}
+/// Where a copied import lives: `imports/{id}.{ext}`.
+pub fn media_import_path(id: &str, ext: &str) -> PathBuf {
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    let ext = if ext.is_empty() { "bin" } else { &ext };
+    imports_dir().join(format!("{id}.{ext}"))
+}
+/// Copy `src` into Liemo's imports folder under `id`. Returns the stable path to use in MediaRecord.
+/// If `src` is already inside our imports folder, it is left as-is.
+pub fn ingest_media(src: &Path, id: &str) -> Result<PathBuf> {
+    let imports = imports_dir();
+    std::fs::create_dir_all(&imports)?;
+    if src.starts_with(&imports) {
+        return Ok(src.to_path_buf());
+    }
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+    let dest = media_import_path(id, ext);
+    // Same id re-imported: replace the previous copy.
+    let _ = std::fs::remove_file(&dest);
+    std::fs::copy(src, &dest).map_err(|e| anyhow::anyhow!("Couldn't keep a copy of {}: {e}", src.file_name().and_then(|s| s.to_str()).unwrap_or("that file")))?;
+    Ok(dest)
+}
+/// Write decoded photo pixels as a PNG under imports (when the original can't be copied).
+pub fn save_media_png(id: &str, pm: &Pixmap) -> Result<PathBuf> {
+    std::fs::create_dir_all(imports_dir())?;
+    let dest = media_import_path(id, "png");
+    let rgba = to_straight(pm);
+    let mut out = vec![];
+    image::codecs::png::PngEncoder::new(&mut out).write_image(&rgba, pm.width(), pm.height(), image::ExtendedColorType::Rgba8)?;
+    write_atomic(&dest, &out)?;
+    Ok(dest)
+}
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -317,6 +353,11 @@ fn collect_media(candidates: &[String]) {
         .flat_map(|p| p.pool)
         .collect();
     for id in candidates.iter().filter(|id| !used.contains(*id)) {
+        if let Some(m) = get_media(id) {
+            if m.path.starts_with(imports_dir()) {
+                let _ = std::fs::remove_file(&m.path);
+            }
+        }
         let _ = std::fs::remove_file(media_dir().join(format!("{id}.json")));
         let _ = std::fs::remove_file(media_thumb_path(id));
     }

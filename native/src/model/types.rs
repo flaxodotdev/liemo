@@ -339,6 +339,57 @@ impl Default for Mask {
     }
 }
 
+/// Source crop as fractions of the media's width/height, cut away before cover/fit.
+/// Identity is all zeros. Stored only when non-identity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Crop {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+impl Default for Crop {
+    fn default() -> Self {
+        Crop { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 }
+    }
+}
+
+impl Crop {
+    pub fn is_identity(&self) -> bool {
+        self.left <= 0.0 && self.right <= 0.0 && self.top <= 0.0 && self.bottom <= 0.0
+    }
+
+    /// Clamp each edge to 0…0.9 and keep at least 10% of each axis.
+    pub fn clamped(mut self) -> Self {
+        self.left = self.left.clamp(0.0, 0.9);
+        self.right = self.right.clamp(0.0, 0.9);
+        self.top = self.top.clamp(0.0, 0.9);
+        self.bottom = self.bottom.clamp(0.0, 0.9);
+        if self.left + self.right > 0.9 {
+            let s = 0.9 / (self.left + self.right);
+            self.left *= s;
+            self.right *= s;
+        }
+        if self.top + self.bottom > 0.9 {
+            let s = 0.9 / (self.top + self.bottom);
+            self.top *= s;
+            self.bottom *= s;
+        }
+        self
+    }
+}
+
+fn skip_crop(c: &Option<Crop>) -> bool {
+    c.as_ref().map(|c| c.is_identity()).unwrap_or(true)
+}
+
+/// Whether this asset kind supports source crop (Photo / Video / Image only).
+pub fn croppable(kind: AssetType) -> bool {
+    matches!(kind, AssetType::Photo | AssetType::Video | AssetType::Image)
+}
+
 /// Blend modes a clip can use over what's below it (CSS names).
 pub const BLEND_MODES: &[(&str, &str)] = &[
     ("normal", "Normal"),
@@ -401,6 +452,9 @@ pub struct Clip {
     pub blend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Mask>,
+    /// Source crop (Photo / Video / Image). Applied before cover/fit; omitted when identity.
+    #[serde(default, skip_serializing_if = "skip_crop")]
+    pub crop: Option<Crop>,
     /// Sound clips: how far (0–1) this clip dips while voice plays on other tracks.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub duck: f64,
@@ -409,6 +463,20 @@ pub struct Clip {
 impl Clip {
     pub fn visual(&self) -> bool {
         !self.kind.is_audio()
+    }
+
+    /// Whether the inspector / Image tools offer source crop for this clip.
+    pub fn croppable(&self) -> bool {
+        croppable(self.kind)
+    }
+
+    /// Active crop after clamping, or `None` when identity / not croppable.
+    pub fn active_crop(&self) -> Option<Crop> {
+        if !self.croppable() {
+            return None;
+        }
+        let c = self.crop.clone()?.clamped();
+        (!c.is_identity()).then_some(c)
     }
     /// Source seconds per timeline second: audio clips by their sound settings, picture clips
     /// by their motion.

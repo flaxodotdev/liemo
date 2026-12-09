@@ -88,18 +88,22 @@ pub struct Imported {
 }
 
 /// Measure a file and make its thumbnail. Runs off the UI thread.
+/// Always keeps a copy under Application Support/`imports` so TemporaryItems screenshots and
+/// files that later move or lose TCC access still play after relaunch.
 pub fn read_file(path: &Path, id: String) -> Result<Imported> {
     let kind = kind_of(path).ok_or_else(|| anyhow!("{} isn't a video, audio or image file", file_name(path)))?;
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
     let sub = format!("{:.1} MB · imported", size as f64 / 1048576.0);
-    let mut record = MediaRecord { id, kind, name, sub, dur: 5.0, path: path.to_path_buf(), width: 0, height: 0, has_audio: false };
+    let mut record = MediaRecord { id: id.clone(), kind, name, sub, dur: 5.0, path: path.to_path_buf(), width: 0, height: 0, has_audio: false };
     match kind {
         AssetType::Photo => {
             let bmp = decode_photo(path, 3840).map_err(|_| anyhow!("{} couldn't be read as an image", file_name(path)))?;
             record.width = bmp.width();
             record.height = bmp.height();
             let thumb = cover_thumb(&bmp, 320, 180);
+            // Copy the original; if macOS blocks the copy (rare after a successful read), save pixels.
+            record.path = crate::storage::ingest_media(path, &id).or_else(|_| crate::storage::save_media_png(&id, &bmp))?;
             Ok(Imported { record, thumb: Some(thumb), bitmap: Some(bmp) })
         }
         _ => {
@@ -122,6 +126,7 @@ pub fn read_file(path: &Path, id: String) -> Result<Imported> {
             } else if !p.has_audio {
                 return Err(anyhow!("{} has no sound", file_name(path)));
             }
+            record.path = crate::storage::ingest_media(path, &id)?;
             Ok(Imported { record, thumb, bitmap: None })
         }
     }

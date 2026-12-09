@@ -1,5 +1,15 @@
 import SwiftUI
 
+private struct Cine3ShareSheet: View {
+    let file: URL
+    var body: some View {
+        ShareLink(item: file) {
+            Label("Share Cine3 timeline", systemImage: "square.and.arrow.up")
+        }
+        .padding(30)
+    }
+}
+
 struct ProjectsView: View {
     @State private var projects: [ProjectSummary] = []
     @State private var path: [String] = []
@@ -7,6 +17,7 @@ struct ProjectsView: View {
     @State private var reeling = false
     @State private var renaming: ProjectSummary?
     @State private var newName = ""
+    @State private var cine3File: URL?
     @State private var stamp = UUID()
     @AppStorage("liemo-mode") private var mode = AppMode.editor.rawValue
 
@@ -33,6 +44,12 @@ struct ProjectsView: View {
                 .padding(.bottom, 32)
             }
             .background(Theme.bg.ignoresSafeArea())
+            .sheet(isPresented: Binding(get: { cine3File != nil }, set: { if !$0 { cine3File = nil } })) {
+                if let file = cine3File {
+                    Cine3ShareSheet(file: file)
+                        .presentationDetents([.height(110)])
+                }
+            }
             .navigationDestination(for: String.self) { id in
                 EditorView(id: id).toolbar(.hidden, for: .navigationBar)
             }
@@ -144,9 +161,18 @@ struct ProjectsView: View {
     }
 
     @ViewBuilder private func menu(_ p: ProjectSummary) -> some View {
+        Button { shareCine3(p) } label: { Label("Cine3 timeline", systemImage: "film.stack") }
         Button { newName = p.name; renaming = p } label: { Label("Rename", systemImage: "pencil") }
         Button { _ = core.engine.duplicateProject(id: p.id); refresh() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
         Button(role: .destructive) { _ = core.engine.deleteProject(id: p.id); refresh() } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    private func shareCine3(_ p: ProjectSummary) {
+        let result = core.call("cine3_timeline", ["project": p.id])
+        guard result.ok else { return }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(p.id).otio")
+        guard (try? Data(result.text.utf8).write(to: file, options: .atomic)) != nil else { return }
+        cine3File = file
     }
 
     private func refresh() {

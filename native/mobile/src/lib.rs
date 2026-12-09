@@ -15,6 +15,8 @@ pub mod render;
 pub mod fx;
 #[path = "../../src/storage.rs"]
 pub mod storage;
+#[path = "../../src/cine3.rs"]
+pub mod cine3;
 
 pub mod audio;
 pub mod mcp;

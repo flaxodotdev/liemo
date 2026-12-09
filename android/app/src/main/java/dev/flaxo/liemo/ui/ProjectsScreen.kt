@@ -1,6 +1,8 @@
 package dev.flaxo.liemo.ui
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -131,11 +134,26 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onReel: () -> Unit) {
             }
         }
         items(projects, key = { it.id }) { p ->
+            val context = LocalContext.current
             ProjectCard(
                 p, stamp,
                 onOpen = { onOpen(p.id) },
                 onRename = { renaming = p },
                 onDuplicate = { Core.engine.duplicateProject(p.id); refresh() },
+                onCine3 = {
+                    val result = Core.call("cine3_timeline", mapOf("project" to p.id))
+                    if (result.ok) {
+                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                        val file = File(dir, "${p.id}.otio").apply { writeText(result.text) }
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(send, "Share Cine3 timeline"))
+                    }
+                },
                 onDelete = { Core.engine.deleteProject(p.id); refresh() },
             )
         }
@@ -165,6 +183,7 @@ private fun ProjectCard(
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
+    onCine3: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -194,6 +213,7 @@ private fun ProjectCard(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
             DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; onDuplicate() })
+            DropdownMenuItem(text = { Text("Cine3 timeline") }, onClick = { menu = false; onCine3() })
             DropdownMenuItem(text = { Text("Delete", color = Palette.danger) }, onClick = { menu = false; onDelete() })
         }
     }

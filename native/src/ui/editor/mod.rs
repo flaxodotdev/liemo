@@ -7,6 +7,7 @@ mod captions_ui;
 mod check_ui;
 mod export_ui;
 mod grade_ui;
+mod image_ui;
 mod media_ui;
 mod palette_ui;
 pub mod geometry;
@@ -18,6 +19,8 @@ mod preview;
 mod record_ui;
 mod timeline;
 mod top_bar;
+
+use super::prefs;
 
 use super::app::RaynaApp;
 use super::images::{self};
@@ -106,6 +109,74 @@ pub enum Tool {
     Blade,
 }
 
+/// Workspace page (Resolve-style). Shares one Store; layout visibility overrides are ephemeral.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EditorPage {
+    Assemble,
+    #[default]
+    Edit,
+    Image,
+    Look,
+    Sound,
+    Export,
+}
+
+impl EditorPage {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Assemble => "assemble",
+            Self::Edit => "edit",
+            Self::Image => "image",
+            Self::Look => "look",
+            Self::Sound => "sound",
+            Self::Export => "export",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Assemble => "Assemble",
+            Self::Edit => "Edit",
+            Self::Image => "Image",
+            Self::Look => "Look",
+            Self::Sound => "Sound",
+            Self::Export => "Export",
+        }
+    }
+    pub fn from_id(s: &str) -> Self {
+        match s {
+            "assemble" => Self::Assemble,
+            "image" => Self::Image,
+            "look" => Self::Look,
+            "sound" => Self::Sound,
+            "export" => Self::Export,
+            _ => Self::Edit,
+        }
+    }
+}
+
+/// Tools on the Image page rail (Flip is buttons, not a modal tool).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ImageTool {
+    #[default]
+    Select,
+    Crop,
+    Round,
+    Cutout,
+}
+
+/// Which edge or corner of the source crop is being dragged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CropEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Nw,
+    Ne,
+    Se,
+    Sw,
+}
+
 /// A clip being moved or trimmed on the timeline, and the clips moving with it.
 pub struct ClipDrag {
     pub id: String,
@@ -146,6 +217,16 @@ pub enum Drag {
     StageMove { id: String, o: (f64, f64), b0: BoxR, start: (f32, f32), begun: bool },
     StageScale { id: String, s0: f64, center: (f32, f32), start: (f32, f32), begun: bool },
     StageRotate { id: String, r0: f64, center: (f32, f32), start: (f32, f32), begun: bool },
+    /// Interactive source crop on the preview (Image page / Crop tool).
+    StageCrop {
+        id: String,
+        edge: CropEdge,
+        start_crop: crate::model::types::Crop,
+        start: (f32, f32),
+        /// Keep aspect of the kept region while dragging a corner (Shift).
+        lock_aspect: bool,
+        begun: bool,
+    },
     Range { thumb: usize },
 }
 
@@ -251,6 +332,10 @@ pub struct Editor {
     /// Pick-subject mode: the clip and effect a click on the picture feeds a pick point to.
     pub pick_fx: Option<(String, String)>,
     pub tool: Tool,
+    /// Resolve-style workspace page.
+    pub page: EditorPage,
+    /// Image-page tool rail.
+    pub image_tool: ImageTool,
     pub stage_guides: Vec<(bool, f32)>,
     pub readout: Option<String>,
     // Saving
@@ -477,6 +562,8 @@ impl Editor {
             snap_drag: None,
             pick_fx: None,
             tool: Tool::Select,
+            page: EditorPage::from_id(&crate::ui::prefs::get_str("editorPage").unwrap_or_default()),
+            image_tool: ImageTool::Select,
             stage_guides: vec![],
             readout: None,
             save_state: SaveState::Saved,
@@ -1165,7 +1252,22 @@ impl Editor {
             return None;
         }
         let geo = self.geo.borrow();
-        self.store.tracks.iter().find(|t| geo.get(&format!("lane:{}", t.id)).map(|b| b.contains(&p)).unwrap_or(false)).map(|t| t.id.clone())
+        if let Some(t) = self.store.tracks.iter().find(|t| geo.get(&format!("lane:{}", t.id)).map(|b| b.contains(&p)).unwrap_or(false)) {
+            return Some(t.id.clone());
+        }
+        // Between rows or on a thin gap: pick the nearest lane by vertical centre so vertical
+        // track targeting doesn't drop the move back onto the original track.
+        let y = f32::from(p.y);
+        let mut best: Option<(f32, String)> = None;
+        for t in &self.store.tracks {
+            let Some(b) = geo.get(&format!("lane:{}", t.id)) else { continue };
+            let cy = f32::from(b.origin.y) + f32::from(b.size.height) / 2.0;
+            let d = (cy - y).abs();
+            if best.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
+                best = Some((d, t.id.clone()));
+            }
+        }
+        best.map(|(_, id)| id)
     }
 
     // ---------- Pointer drags ----------
@@ -1200,7 +1302,7 @@ impl Editor {
                 let t = snap_frame(self.time_at(pos.x));
                 self.seek(t);
             }
-            Drag::Clip(d) => self.clip_drag_move(d, pos),
+            Drag::Clip(d) => self.clip_drag_move(d, pos, mods),
             Drag::Wheel { key, clip, uid, which } => {
                 let (k, c, u, w) = (key.clone(), clip.clone(), uid.clone(), *which);
                 self.wheel_drag(&k, &c, &u, w, pos);
@@ -1249,6 +1351,11 @@ impl Editor {
                     self.stage_rotate(id, *r0, *center, *start, begun, p, mods);
                 }
             }
+            Drag::StageCrop { id, edge, start_crop, start, lock_aspect, begun } => {
+                if let Some(p) = self.stage_point(pos) {
+                    self.stage_crop(id, *edge, start_crop, *start, *lock_aspect, begun, p, mods);
+                }
+            }
             Drag::Range { thumb } => {
                 if let Some(b) = self.bounds("ex-range") {
                     let f = ((f32::from(pos.x) - f32::from(b.origin.x)) / f32::from(b.size.width).max(1.0)).clamp(0.0, 1.0) as f64;
@@ -1287,7 +1394,9 @@ impl Editor {
                     self.restart_audio();
                 } else if d.moved {
                     if d.group.is_empty() {
-                        self.store.settle(&d.id, d.mode == ClipMode::Move);
+                        // Stay where the pointer left the clip (no half-clip jump). Overlays
+                        // Place on Top inside settle; V1 follows Insert/Overwrite.
+                        self.store.settle(&d.id, false);
                     } else {
                         let mut ids: Vec<String> = d.group.iter().map(|(i, _)| i.clone()).collect();
                         ids.push(d.id.clone());
@@ -1310,7 +1419,7 @@ impl Editor {
                     self.seek(t);
                 }
             }
-            Drag::StageMove { begun, .. } | Drag::StageScale { begun, .. } | Drag::StageRotate { begun, .. } => {
+            Drag::StageMove { begun, .. } | Drag::StageScale { begun, .. } | Drag::StageRotate { begun, .. } | Drag::StageCrop { begun, .. } => {
                 if begun {
                     self.store.end_edit();
                 }
@@ -1324,7 +1433,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn clip_drag_move(&mut self, d: &mut ClipDrag, pos: Point<Pixels>) {
+    fn clip_drag_move(&mut self, d: &mut ClipDrag, pos: Point<Pixels>, mods: Modifiers) {
         let (x, y) = (f32::from(pos.x), f32::from(pos.y));
         if !d.moved && (x - d.x0).hypot(y - d.y0) < 3.0 {
             return;
@@ -1341,13 +1450,15 @@ impl Editor {
         let (o_start, o_dur, o_in) = (d.o_start, d.o_dur, d.o_in);
         let Some(cur) = self.store.clip(&id).cloned() else { return };
         let zoom = self.store.zoom;
-        let snap = self.store.snap;
+        // ⌥ held during a drag: free placement (same idea as temporarily turning Snap off).
+        let snap = self.store.snap && !mods.alt;
         let pts = &d.pts;
         let snap_to = |t: f64| -> (f64, Option<f64>) {
             if !snap {
                 return (t, None);
             }
-            let tol = 8.0 / zoom;
+            // ~6px of pull — tight enough for precise stills/overlays without fighting the drag.
+            let tol = 6.0 / zoom;
             let mut best: Option<f64> = None;
             for &p in pts {
                 if (p - t).abs() < tol && best.map(|b| (p - t).abs() < (b - t).abs()).unwrap_or(true) {
@@ -1682,6 +1793,192 @@ impl Editor {
         self.readout = Some(format!("{r}°"));
     }
 
+    /// Drag a source-crop edge/corner. Pointer is in canvas units; crop is fractions of W×H local frame.
+    #[allow(clippy::too_many_arguments)]
+    fn stage_crop(
+        &mut self,
+        id: &str,
+        edge: CropEdge,
+        start_crop: &Crop,
+        start: (f32, f32),
+        lock_aspect: bool,
+        begun: &mut bool,
+        p: (f32, f32),
+        mods: Modifiers,
+    ) {
+        let Some(clip) = self.store.clip(id).cloned() else { return };
+        if !clip.croppable() {
+            return;
+        }
+        if clip.rot.abs() > 0.5 {
+            self.store.toast("Reset rotation to crop");
+            self.image_tool = ImageTool::Select;
+            return;
+        }
+        if !*begun {
+            *begun = true;
+            self.store.begin_edit();
+        }
+        // Work in the clip's local space so transform doesn't skew the fractions.
+        let (lx0, ly0) = geometry::to_local(&clip, start.0, start.1);
+        let (lx1, ly1) = geometry::to_local(&clip, p.0, p.1);
+        let dx = ((lx1 - lx0) as f64) / W() as f64;
+        let dy = ((ly1 - ly0) as f64) / H() as f64;
+        let mut c = start_crop.clone();
+        let aspect = {
+            let kw = (1.0 - start_crop.left - start_crop.right).max(0.05);
+            let kh = (1.0 - start_crop.top - start_crop.bottom).max(0.05);
+            kw / kh
+        };
+        let lock = lock_aspect || mods.shift;
+        match edge {
+            CropEdge::Left => c.left = start_crop.left + dx,
+            CropEdge::Right => c.right = start_crop.right - dx,
+            CropEdge::Top => c.top = start_crop.top + dy,
+            CropEdge::Bottom => c.bottom = start_crop.bottom - dy,
+            CropEdge::Nw => {
+                c.left = start_crop.left + dx;
+                c.top = start_crop.top + dy;
+            }
+            CropEdge::Ne => {
+                c.right = start_crop.right - dx;
+                c.top = start_crop.top + dy;
+            }
+            CropEdge::Se => {
+                c.right = start_crop.right - dx;
+                c.bottom = start_crop.bottom - dy;
+            }
+            CropEdge::Sw => {
+                c.left = start_crop.left + dx;
+                c.bottom = start_crop.bottom - dy;
+            }
+        }
+        if lock && matches!(edge, CropEdge::Nw | CropEdge::Ne | CropEdge::Se | CropEdge::Sw) {
+            let kw = (1.0 - c.left - c.right).max(0.05);
+            let want_h = kw / aspect;
+            let mid_y = (c.top + (1.0 - c.bottom)) / 2.0;
+            c.top = (mid_y - want_h / 2.0).max(0.0);
+            c.bottom = (1.0 - (mid_y + want_h / 2.0)).max(0.0);
+        }
+        let c = c.clamped();
+        self.store.update_clip(id, |k| k.crop = (!c.is_identity()).then_some(c.clone()));
+        self.readout = Some(format!(
+            "Crop L {:.0}% · R {:.0}% · T {:.0}% · B {:.0}%",
+            c.left * 100.0,
+            c.right * 100.0,
+            c.top * 100.0,
+            c.bottom * 100.0
+        ));
+    }
+
+    pub fn start_stage_crop(&mut self, edge: CropEdge, pos: Point<Pixels>, mods: Modifiers, cx: &mut Context<Self>) {
+        let Some(c) = self.store.selected_clip().cloned() else { return };
+        if !c.croppable() {
+            self.store.toast("Crop works on photos, video and stills");
+            return;
+        }
+        if c.rot.abs() > 0.5 {
+            self.store.toast("Reset rotation to crop");
+            return;
+        }
+        let Some(p) = self.stage_point(pos) else { return };
+        self.begin_drag(
+            Drag::StageCrop {
+                id: c.id.clone(),
+                edge,
+                start_crop: c.crop.clone().unwrap_or_default(),
+                start: p,
+                lock_aspect: mods.shift,
+                begun: false,
+            },
+            cx,
+        );
+    }
+
+    pub fn set_page(&mut self, page: EditorPage, window: &mut Window, cx: &mut Context<Self>) {
+        if page == EditorPage::Export {
+            if !self.store.clips.is_empty() {
+                self.open_export(window, cx);
+            }
+            return;
+        }
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        prefs::set("editorPage", serde_json::Value::String(page.id().into()));
+        if page != EditorPage::Image {
+            self.image_tool = ImageTool::Select;
+        }
+        // Leaving Image restores Edit panel visibility from the saved layout blob (already in self.layout).
+        cx.notify();
+    }
+
+    /// Panel visibility for the current page. Edit uses saved prefs; others are ephemeral.
+    pub fn panels_now(&self) -> (bool, bool, bool) {
+        match self.page {
+            EditorPage::Edit => (self.layout.lib, self.layout.insp, self.layout.tl),
+            EditorPage::Image => (false, true, false),
+            EditorPage::Assemble => (true, false, true),
+            EditorPage::Look => (false, true, self.layout.tl),
+            EditorPage::Sound => (false, true, true),
+            EditorPage::Export => (self.layout.lib, self.layout.insp, self.layout.tl),
+        }
+    }
+
+    pub fn set_image_tool(&mut self, tool: ImageTool, cx: &mut Context<Self>) {
+        match tool {
+            ImageTool::Crop => {
+                let ok = self.store.selected_clip().map(|c| c.croppable() && c.rot.abs() <= 0.5).unwrap_or(false);
+                if !ok {
+                    if self.store.selected_clip().map(|c| c.rot.abs() > 0.5).unwrap_or(false) {
+                        self.store.toast("Reset rotation to crop");
+                    } else {
+                        self.store.toast("Select a photo, video or still to crop");
+                    }
+                    return;
+                }
+            }
+            ImageTool::Cutout => {
+                let Some(c) = self.store.selected_clip().cloned() else {
+                    self.store.toast("Select a picture clip first");
+                    return;
+                };
+                if !c.visual() || c.kind == AssetType::Text {
+                    self.store.toast("Cutout works on picture clips");
+                    return;
+                }
+                // Apply remove-bg if missing, then enter pick mode.
+                self.store.commit();
+                let uid = if let Some(fx) = c.effects.iter().find(|e| e.id == "remove-bg") {
+                    fx.uid.clone()
+                } else if let Some(fx) = crate::fx::registry::make_clip_effect("remove-bg", 1.0) {
+                    let uid = fx.uid.clone();
+                    self.store.update_clip(&c.id, |k| k.effects.insert(0, fx));
+                    uid
+                } else {
+                    self.store.toast("Remove background isn't available");
+                    return;
+                };
+                self.pick_fx = Some((c.id.clone(), uid));
+                self.store.toast("Click the object to keep on the picture");
+            }
+            ImageTool::Round => {
+                let Some(c) = self.store.selected_clip().cloned() else {
+                    self.store.toast("Select a picture clip first");
+                    return;
+                };
+                if !c.visual() {
+                    return;
+                }
+                self.apply_corner_preset(&c.id, "round");
+            }
+            ImageTool::Select => {}
+        }
+        self.image_tool = tool;
+        cx.notify();
+    }
+
     pub fn start_clip_drag(&mut self, id: &str, mode: ClipMode, pos: Point<Pixels>, mods: Modifiers, cx: &mut Context<Self>) {
         // Shift- or ⌘-click adds a clip to the selection or takes it out.
         if mode == ClipMode::Move && (mods.shift || mods.platform) {
@@ -1750,11 +2047,13 @@ impl Editor {
             }
         }
         let mut pts = vec![0.0, self.store.time];
+        // Beat magnets help cutting audio to the groove; for picture/overlay Move they make
+        // precise placement feel sticky, so only include them when dragging sound or trimming.
+        let want_beats = matches!(mode, ClipMode::Trim(_)) || c.kind.is_audio();
         for k in self.store.clips.iter().filter(|k| k.id != id && !group.iter().any(|(g, _)| *g == k.id)) {
             pts.push(k.start);
             pts.push(k.start + k.dur);
-            // Beats of the music and audio underneath, so cuts land on the beat.
-            if k.kind.is_audio() {
+            if want_beats && k.kind.is_audio() {
                 pts.extend(self.beat_times(k));
             }
         }
@@ -1912,9 +2211,15 @@ impl Render for Editor {
         let media_changed = self.media_rev != self.seen_media_rev;
         self.seen_media_rev = self.media_rev;
         let key = (self.store.time, self.store.rev, media_changed);
-        // Zoomed in, the frame renders at the stage's pixel size so it stays sharp.
-        let scale = if self.pv_zoom > 1.01 { (self.stage_size.0 * window.scale_factor() / W()).clamp(1.0, 3.0) } else { 1.0 };
-        let scale = (scale * 4.0).round() / 4.0;
+        // Render at the stage's real device pixels so Fit is sharp in a normal window too
+        // (fullscreen only looked sharp before because the stage got more CSS pixels).
+        // stage_size already includes pv_zoom for layout; unwrap it so we don't square the zoom.
+        let dpr = window.scale_factor().max(1.0);
+        let fit_w = if self.pv_zoom > 1.01 { self.stage_size.0 / self.pv_zoom } else { self.stage_size.0 };
+        let fit = if fit_w > 1.0 { fit_w * dpr / W() } else { dpr };
+        let scale = (fit * self.pv_zoom.max(1.0)).clamp(1.0, 4.0);
+        // Prefer slightly more pixels over slightly fewer (round-down made windowed Fit soft).
+        let scale = (scale * 4.0).ceil() / 4.0;
         if self.last_job.map(|k| k.0 != key.0 || k.1 != key.1).unwrap_or(true) || media_changed || scale != self.last_scale || self.reset_media {
             self.refresh_arcs();
             let reset_media = std::mem::take(&mut self.reset_media);
@@ -2014,13 +2319,14 @@ impl Render for Editor {
                                     .flex()
                                     .flex_1()
                                     .min_h_0()
-                                    .when(self.layout.lib, |d| d.child(self.render_library(window, cx)).child(self.splitter(layout::Edge::Library, cx)))
+                                    .when({ let (lib, _, _) = self.panels_now(); lib }, |d| d.child(self.render_library(window, cx)).child(self.splitter(layout::Edge::Library, cx)))
                                     .child(div().flex().flex_1().min_w(px(280.)).min_h_0().child(self.render_preview(window, cx)))
-                                    .when(self.layout.insp, |d| d.child(self.splitter(layout::Edge::Inspector, cx)).child(self.render_inspector(window, cx))),
+                                    .when({ let (_, insp, _) = self.panels_now(); insp }, |d| d.child(self.splitter(layout::Edge::Inspector, cx)).child(self.render_inspector(window, cx))),
                             )
-                            .when(self.layout.tl, |d| {
+                            .when({ let (_, _, tl) = self.panels_now(); tl }, |d| {
+                                let tl_h = if self.page == EditorPage::Assemble { self.layout.tl_h.max(400.) } else { self.layout.tl_h };
                                 d.child(self.splitter(layout::Edge::Timeline, cx))
-                                    .child(div().h(px(self.layout.tl_h)).flex_none().flex().flex_col().child(self.render_timeline(window, cx)))
+                                    .child(div().h(px(tl_h)).flex_none().flex().flex_col().child(self.render_timeline(window, cx)))
                             }),
                     )
                     .when(self.agent.open, |d| d.child(self.splitter(layout::Edge::Agent, cx)).child(self.render_agent(cx))),

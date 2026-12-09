@@ -462,9 +462,13 @@ impl Editor {
                     .child(self.keyed_slider(c, "scale", "Scale", 0.1, 3.0, 0.01, pct, None, cx))
                     .child(self.keyed_slider(c, "rot", "Rotation", -180.0, 180.0, 1.0, |v| format!("{}°", v.round()), None, cx))
                     .child(self.keyed_slider(c, "opacity", "Opacity", 0.0, 1.0, 0.01, pct, None, cx))
+                    .child(self.flip_row(c, cx))
                     .when(animated > 0, |d| d.child(micro("With keyframes, moving the slider or the picture sets a keyframe at the playhead.")))
                     .into_any_element(),
             );
+            if c.croppable() {
+                out.push(self.crop_group(c, cx).into_any_element());
+            }
             out.push(self.blend_mask_group(c, cx).into_any_element());
             if matches!(c.kind, AssetType::Video | AssetType::Scene | AssetType::Overlay) {
                 out.push(self.speed_group(c, cx).into_any_element());

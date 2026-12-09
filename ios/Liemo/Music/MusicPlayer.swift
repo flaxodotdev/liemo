@@ -234,10 +234,10 @@ final class MusicPlayer {
         load(from: startPoint(), autoplay: true)
     }
 
-    /// Back to the start of the song, or the one before when it's only just begun.
-    func previous() {
+    /// The transport button restarts a song after three seconds. A swipe can go straight back.
+    func previous(restartIfPlayed: Bool = true) {
         guard !queue.isEmpty else { return }
-        if currentTime() > 3 || index == 0 {
+        if index == 0 || (restartIfPlayed && currentTime() > 3) {
             seek(to: looping ? (current?.hookStart ?? 0) : 0)
             return
         }

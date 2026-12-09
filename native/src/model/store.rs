@@ -258,6 +258,7 @@ pub fn make_clip(tracks: &[Track], time: f64, asset_id: &str, track_id: Option<&
         keys: Default::default(),
         blend: None,
         mask: None,
+        crop: None,
         duck: 0.0,
     })
 }
@@ -346,7 +347,7 @@ impl Store {
     pub fn new(name: String, clips: Vec<Clip>, tracks: Vec<Track>, pool: Vec<String>) -> Self {
         sync_clip_seq(&clips);
         Store {
-            name, time: 0.0, playing: false, zoom: 60.0, snap: true, looping: false, guides: false, edit_mode: EditMode::Insert,
+            name, time: 0.0, playing: false, zoom: 60.0, snap: true, looping: false, guides: false, edit_mode: EditMode::Overwrite,
             selected: None, multi: vec![], markers: vec![], in_out: (None, None), tracks: if tracks.is_empty() { default_tracks() } else { tracks }, clips, pool,
             past: vec![], future: vec![], editing: false, clipboard: vec![], toasts: vec![], rev: 0,
         }
@@ -391,6 +392,10 @@ impl Store {
     fn place(&mut self, clips: Vec<Clip>, id: &str, snap_into_place: bool, announce: bool) -> Vec<Clip> {
         // Titles may overlap on a titles track: they stack (each in its own row) and all show.
         if clips.iter().any(|c| c.id == id && c.kind == AssetType::Text && self.tracks.iter().any(|t| t.id == c.track && t.kind == TrackKind::Text)) {
+            return clips;
+        }
+        // Overlay tracks Place on Top (stack_target) instead of Insert-push or Overwrite-cut.
+        if clips.iter().any(|c| c.id == id && self.tracks.iter().any(|t| t.id == c.track && t.kind == TrackKind::Overlay)) {
             return clips;
         }
         if self.edit_mode == EditMode::Overwrite {
@@ -525,6 +530,7 @@ impl Store {
         let mut order: Vec<(f64, String)> = ids.iter().filter_map(|id| self.clip(id).map(|c| (c.start, id.clone()))).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, id) in order {
+            self.stack_overlay_if_busy(&id);
             let clips = self.clips.clone();
             self.clips = self.place(clips, &id, false, true);
         }
@@ -550,9 +556,15 @@ impl Store {
                 Some(t) => t,
                 None => {
                     let n = self.tracks.iter().filter(|t| t.kind == TrackKind::Overlay).count() + 1;
-                    self.add_track(TrackKind::Overlay, Some(format!("Overlays {n}")))
+                    // History comes from push_past below; don't commit a bare track step.
+                    self.insert_track_at(TrackKind::Overlay, Some(format!("Overlays {n}")), None)
                 }
             };
+        }
+        // Picture on a busy overlay → Place on Top. Text stays on the chosen overlay lane so it
+        // can sit between two picture layers.
+        if c.kind != AssetType::Text {
+            c.track = self.stack_target_excluding(&c.track, c.start, c.dur, None);
         }
         if self.locked(&c.track) {
             return None;
@@ -686,11 +698,35 @@ impl Store {
         self.changed();
         self.toast(format!("Duplicated to {}", tc(d.start)));
     }
-    /// Overwrite whatever the clip now covers on its track (no new history entry).
+    /// Fit the clip into its track after a drag or precise place (no new history entry).
+    /// Overlay tracks Place on Top when busy; V1 follows Insert/Overwrite. `snap_into_place`
+    /// only affects Insert on non-overlay tracks (library-style half-clip landing).
     pub fn settle(&mut self, id: &str, snap_into_place: bool) {
+        self.stack_overlay_if_busy(id);
         let clips = self.clips.clone();
         self.clips = self.place(clips, id, snap_into_place, true);
         self.changed();
+    }
+    /// If `id` sits on an overlay track that already has another clip in that span, move it onto
+    /// a new overlay track above (Resolve Place on Top). No-op on V1 / audio / free slots.
+    /// Text stays on the lane you chose so it can sit between picture layers.
+    fn stack_overlay_if_busy(&mut self, id: &str) {
+        let Some(c) = self.clip(id).cloned() else { return };
+        if c.kind == AssetType::Text {
+            return;
+        }
+        if !self.tracks.iter().any(|t| t.id == c.track && t.kind == TrackKind::Overlay) {
+            return;
+        }
+        let target = self.stack_target_excluding(&c.track, c.start, c.dur, Some(id));
+        if target == c.track {
+            return;
+        }
+        if let Some(clip) = self.clips.iter_mut().find(|x| x.id == id) {
+            clip.track = target.clone();
+        }
+        let name = self.track(&target).name.clone();
+        self.toast(format!("Placed on {name}"));
     }
     pub fn copy(&mut self) -> Option<Vec<Clip>> {
         let sel = self.selected_clips();
@@ -1226,6 +1262,7 @@ impl Store {
             text: None,
             fx_scope: None,
             mask: None,
+            crop: None,
             blend: None,
             x: 0.0,
             y: 0.0,
@@ -1258,15 +1295,24 @@ impl Store {
     /// above that one takes it, so pictures layer instead of pushing each other along. Otherwise
     /// the track itself.
     pub fn stack_target(&mut self, track: &str, start: f64, dur: f64) -> String {
+        self.stack_target_excluding(track, start, dur, None)
+    }
+    /// Like `stack_target`, but ignores `exclude` when checking whether the track is busy — needed
+    /// when repositioning a clip that is already on that track.
+    pub fn stack_target_excluding(&mut self, track: &str, start: f64, dur: f64, exclude: Option<&str>) -> String {
         let Some(i) = self.tracks.iter().position(|t| t.id == track) else { return track.to_string() };
-        if self.tracks[i].kind != TrackKind::Overlay || !self.clips.iter().any(|k| k.track == track && k.start < start + dur - EPS && k.start + k.dur > start + EPS) {
+        let busy = self.clips.iter().any(|k| {
+            exclude != Some(k.id.as_str()) && k.track == track && k.start < start + dur - EPS && k.start + k.dur > start + EPS
+        });
+        if self.tracks[i].kind != TrackKind::Overlay || !busy {
             return track.to_string();
         }
         let n = self.tracks.iter().filter(|t| t.kind == TrackKind::Overlay).count() + 1;
-        self.add_track_at(TrackKind::Overlay, Some(format!("Overlays {n}")), Some(i))
+        // No history step here: the caller (drop / settle / add_clip) owns the undo entry.
+        self.insert_track_at(TrackKind::Overlay, Some(format!("Overlays {n}")), Some(i))
     }
-    /// A new track at `at` in the list (higher is in front), or where its kind goes by default.
-    pub fn add_track_at(&mut self, kind: TrackKind, name: Option<String>, at: Option<usize>) -> String {
+    /// Insert a track without pushing undo. Prefer `add_track_at` for user-facing "add track".
+    fn insert_track_at(&mut self, kind: TrackKind, name: Option<String>, at: Option<usize>) -> String {
         let prefix = match kind {
             TrackKind::Text => "T",
             TrackKind::Audio => "A",
@@ -1280,7 +1326,6 @@ impl Store {
             TrackKind::Audio => format!("Audio {n}"),
             _ => format!("Video {n}"),
         });
-        self.commit();
         let t = Track { id: id.clone(), name, kind, hidden: false, muted: false, locked: false };
         // Picture and titles tracks go on top (in front of everything); audio goes last.
         let at = at.unwrap_or(match kind {
@@ -1288,6 +1333,12 @@ impl Store {
             _ => 0,
         });
         self.tracks.insert(at.min(self.tracks.len()), t);
+        id
+    }
+    /// A new track at `at` in the list (higher is in front), or where its kind goes by default.
+    pub fn add_track_at(&mut self, kind: TrackKind, name: Option<String>, at: Option<usize>) -> String {
+        self.commit();
+        let id = self.insert_track_at(kind, name, at);
         self.changed();
         id
     }

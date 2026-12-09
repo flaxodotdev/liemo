@@ -2,6 +2,35 @@
 
 What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
+## Unreleased
+
+## 0.10.1
+
+### New
+- **Cine3 timeline handoff**: export an OpenTimelineIO cut from desktop with `liemo cine3-export`, or share it from the iPhone, iPad and Android project menus. Media paths and source timing are included; Liemo-specific effects and text are carried as metadata for recreation in Cine3.
+
+### New
+- **Image page**: Resolve-style workspace pages (Assemble · Edit · Image · Look · Sound · Export)
+  with a dedicated Image page for framing work — crop, rounded corners, flip and cutout.
+- **Source crop** on photos, video and stills: L/R/T/B fractions in the inspector, interactive
+  crop handles on the Image page (Shift locks aspect; double-click resets), and `crop` on
+  `update_clip` for AI edits. Distinct from mask corners and from scale.
+- **Corner presets** (None / Round / Pill / Circle) plus Flip H/V buttons in the Transform group.
+
+### Better
+- **Timeline repositioning (Resolve-like)**: dragging a clip keeps the time you drop it on
+  (no half-clip jump). Overlay tracks **Place on Top** when you drag onto a busy span — a new
+  overlay lane is created above, so stills and overlays stack instead of shoving neighbours.
+  Main video (V1) still follows Insert / Overwrite. Default edit mode is Overwrite.
+- **Easier track targeting and snap**: vertical drops pick the nearest lane; snap pull is
+  tighter; picture/overlay moves no longer magnetize to every music beat; hold ⌥ while
+  dragging for free placement (or toggle Snap with N).
+- **Sharp preview at Fit**: the stage renders at the window's real pixel density even when
+  zoom is Fit, so dropped photos no longer look soft until you switch to 2×.
+- **Imports are copied in**: dropped photos, video and audio are kept under Liemo's data folder,
+  so TemporaryItems screenshots (and files you later move) still show after relaunch instead of
+  a black stage. Selection handles on non-V1 pictures follow the letterboxed image, not the empty bars.
+
 ## 0.10.0
 
 ### New

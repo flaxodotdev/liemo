@@ -128,7 +128,14 @@ impl Editor {
                     .when(snap, |d| d.bg(surface3()).border_1().border_color(hairline()))
                     .child(icon("magnet", 14., if snap { ink() } else { ink_muted() }))
                     .child("Snap")
-                    .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(if snap { "Turn snapping off  N" } else { "Turn snapping on  N" }).build(w, cx))
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(if snap {
+                            "Turn snapping off  N · hold ⌥ while dragging for free placement"
+                        } else {
+                            "Turn snapping on  N"
+                        })
+                        .build(w, cx)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.snap = !this.store.snap;
                         cx.notify();

@@ -213,7 +213,7 @@ impl Editor {
                             .gap_2()
                             .child(self.drop_zone("pool", "video, audio or images", cx))
                             .child(if vids.is_empty() {
-                                micro("Imported files are used from where they are on your Mac. Nothing is uploaded.").into_any_element()
+                                micro("Imports are copied into Liemo so screenshots and moved files keep working. Nothing is uploaded.").into_any_element()
                             } else {
                                 grid(vids.iter().map(|a| self.asset_card(a, a.kind == AssetType::Video, cx).into_any_element())).into_any_element()
                             }),

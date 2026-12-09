@@ -419,3 +419,105 @@ fn dropping_on_a_busy_overlay_track_layers_above_it() {
     // The main video and titles tracks never layer this way.
     assert_eq!(st.stack_target("V1", 0.0, 100.0), "V1");
 }
+
+#[test]
+fn repositioning_an_overlay_onto_a_busy_span_places_on_top() {
+    let mut st = crate::model::store::Store::new("t".into(), vec![], default_tracks(), vec![]);
+    let ov = crate::model::assets::overlays().into_iter().next().unwrap().id;
+    let a = st.add_clip_exact(&ov, Some("V2"), 0.0).unwrap();
+    let b = st.add_clip_exact(&ov, Some("V2"), 10.0).unwrap();
+    // Slide B onto A's span — must stack onto a new overlay track, not push A along.
+    st.update_clip(&b.id, |c| {
+        c.start = 1.0;
+        c.track = "V2".into();
+    });
+    st.settle(&b.id, false);
+    let b2 = st.clip(&b.id).unwrap();
+    assert_ne!(b2.track, "V2", "busy overlay must Place on Top");
+    assert_eq!(st.clip(&a.id).unwrap().start, 0.0, "underlying overlay must stay put");
+    assert_eq!(st.clip(&a.id).unwrap().track, "V2");
+    // Free move on the same track (no overlap) stays on V2.
+    st.update_clip(&b.id, |c| {
+        c.start = 20.0;
+        c.track = "V2".into();
+    });
+    st.settle(&b.id, false);
+    assert_eq!(st.clip(&b.id).unwrap().track, "V2");
+}
+
+#[test]
+fn move_settle_keeps_drop_time_on_v1_overwrite() {
+    let mut st = crate::model::store::Store::new("t".into(), vec![], default_tracks(), vec![]);
+    st.edit_mode = crate::model::store::EditMode::Overwrite;
+    let v = "sc-coast";
+    let a = st.add_clip_exact(v, Some("V1"), 0.0).unwrap();
+    st.update_clip(&a.id, |c| c.dur = 6.0);
+    let b = st.add_clip_exact(v, Some("V1"), 10.0).unwrap();
+    st.update_clip(&b.id, |c| c.dur = 3.0);
+    // Drop B overlapping A at t=2 — stay at 2 and cut A (no half-clip jump to 0 or 6).
+    st.update_clip(&b.id, |c| c.start = 2.0);
+    st.settle(&b.id, false);
+    assert!((st.clip(&b.id).unwrap().start - 2.0).abs() < 1e-6);
+    let a2 = st.clip(&a.id).unwrap();
+    assert!((a2.dur - 2.0).abs() < 1e-6, "Overwrite trims A to the drop edge");
+}
+
+#[test]
+fn crop_clamps_and_skips_identity_in_json() {
+    use crate::model::types::Crop;
+    let c = Crop { left: 0.5, right: 0.5, top: -0.1, bottom: 1.2 }.clamped();
+    assert!(c.left + c.right <= 0.9001);
+    assert!(c.top >= 0.0 && c.bottom <= 0.9);
+    // Any picture clip works; force Photo so croppable() is true after round-trip.
+    let mut clip = make_clip(&default_tracks(), 0.0, "sc-coast", Some("V1"), Some(0.0)).unwrap();
+    clip.kind = AssetType::Photo;
+    clip.crop = Some(Crop { left: 0.1, right: 0.05, top: 0.0, bottom: 0.08 });
+    let v = serde_json::to_value(&clip).unwrap();
+    assert!(v.get("crop").is_some());
+    let back: Clip = serde_json::from_value(v).unwrap();
+    assert_eq!(back.crop.as_ref().unwrap().left, 0.1);
+    clip.crop = Some(Crop::default());
+    let v2 = serde_json::to_value(&clip).unwrap();
+    assert!(v2.get("crop").is_none(), "identity crop must be omitted");
+}
+
+#[test]
+fn croppable_kinds_only() {
+    assert!(crate::model::types::croppable(AssetType::Photo));
+    assert!(crate::model::types::croppable(AssetType::Video));
+    assert!(crate::model::types::croppable(AssetType::Image));
+    assert!(!crate::model::types::croppable(AssetType::Scene));
+    assert!(!crate::model::types::croppable(AssetType::Overlay));
+    assert!(!crate::model::types::croppable(AssetType::Text));
+}
+
+#[test]
+fn update_clip_sets_crop_via_mcp() {
+    data();
+    let id = tool("create_project", json!({ "name": "Crop MCP", "template": "blank", "open": false })).unwrap()["id"].as_str().unwrap().to_string();
+    let clip = tool("add_clip", json!({ "project": id, "asset": "im-magenta", "track": "V1", "start": 0, "duration": 2 })).unwrap();
+    let cid = clip["clip"]["id"].as_str().unwrap().to_string();
+    let out = tool("update_clip", json!({ "project": id, "clip": cid, "crop": { "left": 0.2, "right": 0.1, "top": 0.05, "bottom": 0.1 }, "flipH": true })).unwrap();
+    let crop = out.get("clip").and_then(|c| c.get("crop")).cloned().or_else(|| out.get("crop").cloned());
+    assert!(crop.is_some(), "crop missing from update_clip result: {out}");
+    assert!((crop.as_ref().unwrap()["left"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    let proj = tool("get_project", json!({ "project": id })).unwrap();
+    let c = proj["clips"].as_array().unwrap().iter().find(|c| c["id"] == cid).unwrap();
+    assert!(c.get("crop").is_some(), "crop missing from get_project: {c}");
+}
+
+#[test]
+fn imports_are_copied_into_liemo_data() {
+    let dir = data();
+    let src = dir.join(format!("shot-{}.png", std::process::id()));
+    image::save_buffer(&src, &[255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255], 2, 2, image::ColorType::Rgba8).unwrap();
+    let id = format!("u_test_import_{}", std::process::id());
+    let imp = crate::media::import::read_file(&src, id.clone()).unwrap();
+    assert!(imp.record.path.starts_with(dir.join("imports")), "path {:?}", imp.record.path);
+    assert!(imp.record.path.exists());
+    assert!(imp.bitmap.is_some());
+    // Source can vanish; the kept copy still loads.
+    std::fs::remove_file(&src).unwrap();
+    let (bmp, _) = crate::media::import::load_payload(&imp.record);
+    assert!(bmp.is_some(), "copy must still decode after source is gone");
+}

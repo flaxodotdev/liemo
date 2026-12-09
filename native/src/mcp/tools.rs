@@ -277,7 +277,7 @@ fn all_definitions() -> Vec<Value> {
         "fadeOut": { "type": "number", "description": "Seconds" },
         "effectsOn": { "type": "string", "enum": ["clip", "frame"], "description": "Effects stay on the clip's own shape, or fill the whole frame" },
         "blend": { "type": "string", "enum": BLEND_MODES.iter().map(|(k, _)| *k).collect::<Vec<_>>(), "description": "Picture clips: how the clip blends over what's below (lighter = add). On text clips, blend is the text style (normal, invert, exclusion)" },
-        "mask": { "description": "A shape limiting where the clip shows (moves with the clip): { shape: ellipse|rect, x, y (centre offset), w, h, rot, feather, radius, invert }, or null to remove. Mask values can be keyframed as mask.x, mask.w…" },
+        "mask": { "description": "A shape limiting where the clip shows (moves with the clip): { shape: ellipse|rect, x, y (centre offset), w, h, rot, feather, radius, invert }, or null to remove. Mask values can be keyframed as mask.x, mask.w… For rounded corners use shape rect and radius. Circle: square rect with radius ≥ half the short side." },
         "duck": { "type": "number", "minimum": 0, "maximum": 1, "description": "Sound clips: dip by this much while voice plays on other tracks (music under a voice-over: 0.7)" },
         "normalize": { "type": "boolean", "description": "Set volume so the clip's sound averages about −16 dB with peaks under −1 dB" },
         "text": { "type": "object", "properties": text_update.take(), "description": "Text clips only" },
@@ -317,6 +317,22 @@ fn all_definitions() -> Vec<Value> {
     if let (Some(m), Some(c)) = (motion.as_object(), clip_fields.as_object_mut()) {
         c.extend(m.clone());
     }
+    // Crop kept apart so json! stays under the recursion limit (same pattern as motion).
+    let crop = json!({
+        "crop": {
+            "description": "Source crop for Photo / Video / Image: fractions cut away before cover/fit. { left, right, top, bottom } each 0–0.9 (keep ≥10% per axis), or null to clear. Distinct from mask (corners) and transform scale.",
+            "type": ["object", "null"],
+            "properties": {
+                "left": { "type": "number", "minimum": 0, "maximum": 0.9 },
+                "right": { "type": "number", "minimum": 0, "maximum": 0.9 },
+                "top": { "type": "number", "minimum": 0, "maximum": 0.9 },
+                "bottom": { "type": "number", "minimum": 0, "maximum": 0.9 }
+            }
+        }
+    });
+    if let (Some(m), Some(c)) = (crop.as_object(), clip_fields.as_object_mut()) {
+        c.extend(m.clone());
+    }
     vec![
         tool("list_projects", "List projects", "Every Liemo project: id, name, format, length, clip count and when it was edited.", json!({}), &[]),
         tool("create_project", "Create a project", "Make a new project. Pick a format (see list_formats) or give width/height for a custom size. template \"sample\" starts from the nature reel sample.",
@@ -332,6 +348,7 @@ fn all_definitions() -> Vec<Value> {
                 "open": { "type": "boolean", "description": "Open it in the editor (when Liemo is running). Default true." },
             }), &[]),
         tool("get_project", "Get a project", "Everything about a project: settings, canvas size, tracks, every clip (timing, transform, text, effects, transition, sound) and imported media.", json!({ "project": project_prop() }), &["project"]),
+        tool("cine3_timeline", "Get a Cine3 timeline", "Return an OpenTimelineIO JSON timeline for Cine3. Transfer the source media files with it. Liemo effects and text remain in metadata for manual recreation.", json!({ "project": project_prop() }), &["project"]),
         tool("open_project", "Open in the editor", "Show a project in Liemo's editor so the user can watch edits happen. Needs Liemo running.", json!({ "project": project_prop() }), &["project"]),
         tool("set_project", "Change project settings", "Rename a project or change its background colour.",
             json!({ "project": project_prop(), "name": { "type": "string" }, "background": { "type": "string", "description": "#rrggbb" } }), &["project"]),
@@ -349,7 +366,7 @@ fn all_definitions() -> Vec<Value> {
                 "start": { "type": "number", "description": "Where the first file lands, seconds. Default: end of the main track" },
                 "track": { "type": "string", "description": "Track id from get_project" },
             }), &["project", "paths"]),
-        tool("add_clip", "Add a clip", "Put a library asset or imported media on the timeline. Clips that would overlap are pushed along (insert edit).",
+        tool("add_clip", "Add a clip", "Put a library asset or imported media on the timeline. Overlay tracks Place on Top when busy; main video follows the project's Insert/Overwrite mode (default Overwrite).",
             json!({
                 "project": project_prop(),
                 "asset": { "type": "string", "description": "Asset id from list_library, e.g. sc-coast, mu-golden, ov-grain, or an imported media id" },
@@ -372,7 +389,7 @@ fn all_definitions() -> Vec<Value> {
                 "tiltX": text_props["tiltX"], "tiltY": text_props["tiltY"], "inner": text_props["inner"],
                 "blend": text_props["blend"],
             }), &["project", "content"]),
-        tool("update_clip", "Update a clip", "Change any of a clip's timing, track, transform, opacity, volume, fades, name, text or sound (speed, reverb, slowed + reverb and other presets). Only the fields given change.", clip_fields, &["project", "clip"]),
+        tool("update_clip", "Update a clip", "Change any of a clip's timing, track, transform, opacity, volume, fades, name, text, sound, mask, crop (source framing for Photo/Video/Image), or flips (flipH/flipV). Only the fields given change. Round corners: mask { shape: \"rect\", radius }. Clear crop with crop: null.", clip_fields, &["project", "clip"]),
         tool("set_keyframes", "Set keyframes", "Animate a clip property over time. Between keys the value moves in a straight line (linear), eases in and out (smooth) or stays put (hold); before the first key and after the last, the nearest key's value holds. Keys on speed make a speed ramp (the clip keeps its length; its footage runs at the keyed speed). An empty keys list removes the animation and leaves the property at its value at the clip's start.",
             json!({
                 "project": project_prop(), "clip": clip_prop(),
@@ -529,6 +546,10 @@ pub fn call(name: &str, a: &Value, ws: &mut dyn Workspace) -> R<ToolOut> {
         "get_project" => {
             let id = resolve(a)?;
             out(project_json(&ws.record(&id)?))
+        }
+        "cine3_timeline" => {
+            let id = resolve(a)?;
+            out(crate::cine3::timeline(&ws.record(&id)?))
         }
         "open_project" => {
             let id = resolve(a)?;
@@ -843,6 +864,26 @@ pub fn call(name: &str, a: &Value, ws: &mut dyn Workspace) -> R<ToolOut> {
                             }
                             if let Ok(mm) = serde_json::from_value::<Mask>(cur) {
                                 k.mask = Some(mm);
+                            }
+                        }
+                        _ => {}
+                    }
+                    match args.get("crop") {
+                        Some(Value::Null) => k.crop = None,
+                        Some(c @ Value::Object(_)) => {
+                            if !crate::model::types::croppable(k.kind) {
+                                // Ignore quietly for non-croppable kinds so batch edits don't fail.
+                            } else {
+                                let mut cur = serde_json::to_value(k.crop.clone().unwrap_or_default()).unwrap_or(Value::Null);
+                                if let (Value::Object(dst), Value::Object(src)) = (&mut cur, c) {
+                                    for (key, v) in src {
+                                        dst.insert(key.clone(), v.clone());
+                                    }
+                                }
+                                if let Ok(cc) = serde_json::from_value::<Crop>(cur) {
+                                    let cc = cc.clamped();
+                                    k.crop = (!cc.is_identity()).then_some(cc);
+                                }
                             }
                         }
                         _ => {}

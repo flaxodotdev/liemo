@@ -19,7 +19,8 @@ pub struct Job {
     pub reset_media: bool,
     /// The project's canvas, frame rate and background.
     pub env: crate::model::time::Env,
-    /// Pixels per canvas unit (above 1 when the preview is zoomed in, so it stays sharp).
+    /// Pixels per canvas unit. At Fit this matches the stage's device pixels (Retina-aware);
+    /// above 1 when zoomed so the magnified view stays sharp too.
     pub scale: f32,
 }
 

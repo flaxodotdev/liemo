@@ -681,6 +681,8 @@ private struct SearchResults: View {
 
 struct MiniPlayer: View {
     let open: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         let p = MusicPlayer.shared
         if let t = p.current {
@@ -696,9 +698,15 @@ struct MiniPlayer: View {
                 }
                 Spacer(minLength: 0)
                 Button { p.toggle() } label: {
-                    Image(systemName: p.playing ? "pause.fill" : "play.fill").font(.system(size: 20)).frame(width: 40, height: 40)
+                    Image(systemName: p.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20))
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: p.playing)
+                        .frame(width: 40, height: 40)
                 }
+                .accessibilityLabel(p.playing ? "Pause" : "Play")
                 Button { p.next() } label: { Image(systemName: "forward.fill").font(.system(size: 17)).frame(width: 36, height: 40) }
+                    .accessibilityLabel("Next")
             }
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, 10).padding(.vertical, 8)

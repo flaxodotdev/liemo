@@ -14,6 +14,7 @@ mod vision_mac;
 mod speech_mac;
 mod agent;
 mod check;
+mod cine3;
 mod pipeline;
 mod integrations;
 mod ui;
@@ -69,6 +70,22 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("Liemo {}", update::current_version());
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("cine3-export") {
+        let (Some(id), Some(path)) = (args.get(2), args.get(3)) else {
+            eprintln!("usage: liemo cine3-export <project-id> <output.otio>");
+            std::process::exit(2);
+        };
+        let result = storage::get_project(id)
+            .ok_or_else(|| format!("No project with id {id}"))
+            .and_then(|rec| serde_json::to_vec_pretty(&cine3::timeline(&rec)).map_err(|e| e.to_string()))
+            .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
+        if let Err(error) = result {
+            eprintln!("Cine3 export failed: {error}");
+            std::process::exit(1);
+        }
+        println!("{path}");
         return;
     }
     // `liemo agent-test <provider> <project-id> <prompt> [session]`: one agent turn, events printed.

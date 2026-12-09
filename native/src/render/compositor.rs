@@ -44,11 +44,28 @@ pub fn draw_cover(c: &mut Canvas, src: &Pixmap, w: f32, h: f32) {
     c.draw_image_scaled(src, (w - sw * k) / 2.0, (h - sh * k) / 2.0, sw * k, sh * k);
 }
 
+/// Apply source crop fractions to a pixmap. Returns `src` unchanged when crop is identity.
+fn crop_pixmap<'a>(src: &'a Pixmap, crop: Option<&Crop>, owned: &'a mut Option<Pixmap>) -> &'a Pixmap {
+    let Some(c) = crop.filter(|c| !c.is_identity()) else {
+        return src;
+    };
+    let c = c.clone().clamped();
+    let (w, h) = (src.width() as f32, src.height() as f32);
+    let x = (c.left as f32) * w;
+    let y = (c.top as f32) * h;
+    let cw = (w * (1.0 - c.left - c.right) as f32).max(1.0);
+    let ch = (h * (1.0 - c.top - c.bottom) as f32).max(1.0);
+    *owned = Some(super::canvas::crop(src, x, y, cw, ch));
+    owned.as_ref().unwrap()
+}
+
 /// Draw a clip's content with its transform, in 1280×720 units.
 fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, frames: &mut dyn Frames) {
     let lt = t - clip.start;
     let st = clip.in_ + clip.src_offset(lt);
     place(c, clip, a.kind, lt);
+    // Source crop only for Photo / Video / Image (never Overlay/Scene — even if crop is set).
+    let crop = clip.active_crop();
     match a.kind {
         AssetType::Scene if a.shader.is_some() => {
             // Rendered at the layer's pixel size, then placed like any full frame.
@@ -63,25 +80,31 @@ fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, fram
         }
         AssetType::Image => {
             if let Some(b) = bitmap_of(a) {
-                c.draw_image_scaled(&b, 0.0, 0.0, W(), H());
+                let mut owned = None;
+                let src = crop_pixmap(&b, crop.as_ref(), &mut owned);
+                c.draw_image_scaled(src, 0.0, 0.0, W(), H());
             }
         }
         AssetType::Photo => {
             if let Some(b) = &a.bitmap {
+                let mut owned = None;
+                let src = crop_pixmap(b, crop.as_ref(), &mut owned);
                 // The main track fills the frame; on other tracks (stickers, picture-in-picture)
                 // the whole picture shows.
                 if clip.track == "V1" {
-                    draw_cover(c, b, W(), H());
+                    draw_cover(c, src, W(), H());
                 } else {
-                    let (sw, sh) = (b.width() as f32, b.height() as f32);
+                    let (sw, sh) = (src.width() as f32, src.height() as f32);
                     let k = (W() / sw).min(H() / sh);
-                    c.draw_image_scaled(b, (W() - sw * k) / 2.0, (H() - sh * k) / 2.0, sw * k, sh * k);
+                    c.draw_image_scaled(src, (W() - sw * k) / 2.0, (H() - sh * k) / 2.0, sw * k, sh * k);
                 }
             }
         }
         AssetType::Video => {
             if let Some(f) = frames.video(clip, st) {
-                draw_cover(c, &f, W(), H());
+                let mut owned = None;
+                let src = crop_pixmap(&f, crop.as_ref(), &mut owned);
+                draw_cover(c, src, W(), H());
             }
         }
         AssetType::Text => {

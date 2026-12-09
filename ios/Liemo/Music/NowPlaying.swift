@@ -7,8 +7,12 @@ import SwiftUI
 struct NowPlayingView: View {
     @Binding var reelSong: MusicTrack?
     @Environment(\.dismiss) private var dismiss
-    @State private var scrubbing: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.28, bounce: 0.16)))
+    private var swipe: PlayerSwipe?
+    @State private var dismissalOffset: CGFloat?
+    @State private var swipeFeedback = 0
+    @GestureState private var scrubFraction: CGFloat?
     @State private var lyricsOpen = false
     @State private var soundOpen = false
     @State private var hookOpen = false
@@ -28,9 +32,17 @@ struct NowPlayingView: View {
                             .accessibilityLabel("Close player")
                         Spacer()
                         VStack(spacing: 2) {
+                            Capsule()
+                                .fill(Theme.ink.opacity(0.27))
+                                .frame(width: 28, height: 3)
+                                .padding(.bottom, 3)
+                                .accessibilityHidden(true)
                             Text("Playing from your music").font(.system(size: 11)).foregroundStyle(Theme.muted)
                             if !p.sound.isNormal { Text(soundLabel(p.sound)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent) }
                         }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .gesture(playerSwipe)
                         Spacer()
                         Menu { more(t) } label: { Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true) }
                             .accessibilityLabel("More options")
@@ -47,25 +59,34 @@ struct NowPlayingView: View {
                             Text(t.title).font(.system(size: 22, weight: .bold)).lineLimit(2)
                             Text(t.artistName).font(.system(size: 16)).foregroundStyle(Theme.muted).lineLimit(1)
                         }
-                        Spacer()
+                        .id(t.id)
+                        .transition(.opacity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: t.id)
+                        .contentShape(Rectangle())
+                        .gesture(playerSwipe)
                         Button {
                             var x = t
                             x.favorite.toggle()
                             MusicLibrary.shared.update(x)
                         } label: {
                             Image(systemName: t.favorite ? "heart.fill" : "heart").font(.system(size: 22))
+                                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                                 .foregroundStyle(t.favorite ? Theme.danger : Theme.ink)
+                                .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: t.favorite)
                                 .frame(width: 44, height: 44)
                                 .liemoGlass(in: Circle(), tint: t.favorite ? Theme.danger.opacity(0.2) : nil, interactive: true)
                         }
+                        .accessibilityLabel(t.favorite ? "Remove from favorites" : "Add to favorites")
                     }
                     scrubber(t)
-                        .sensoryFeedback(.selection, trigger: scrubbing != nil) { _, active in active }
+                        .id(t.id)
                     controls
                     tools
                 }
                 .padding(.horizontal, 22)
                 .padding(.bottom, 12)
+                .offset(y: reduceMotion ? 0 : dismissalOffset ?? swipe?.verticalOffset ?? 0)
             } else {
                 VStack(spacing: 12) {
                     Text("Nothing playing").font(.system(size: 18, weight: .semibold))
@@ -73,7 +94,9 @@ struct NowPlayingView: View {
                 }
             }
         }
+        .coordinateSpace(name: "nowPlaying")
         .foregroundStyle(Theme.ink)
+        .sensoryFeedback(.selection, trigger: swipeFeedback)
         .onAppear {
             if testSteps.contains("lyrics") { lyricsOpen = true }
             if testSteps.contains("sound") { soundOpen = true }
@@ -84,6 +107,41 @@ struct NowPlayingView: View {
         .sheet(isPresented: $hookOpen) { if let t = p.current { HookEditor(track: t).preferredColorScheme(.dark) } }
         .sheet(isPresented: $queueOpen) { QueueSheet().preferredColorScheme(.dark) }
         .sheet(isPresented: $infoOpen) { if let t = p.current { TrackInfoEditor(track: t).preferredColorScheme(.dark) } }
+    }
+
+    private struct PlayerSwipe {
+        let horizontal: Bool
+        var distance: CGFloat
+
+        var verticalOffset: CGFloat { horizontal ? 0 : max(0, distance) * 0.85 }
+        var artworkOffset: CGFloat { horizontal ? (distance * 0.22).clamped(-42, 42) : 0 }
+    }
+
+    private var playerSwipe: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .named("nowPlaying"))
+            .updating($swipe) { value, state, transaction in
+                transaction.animation = nil
+                let horizontal = state?.horizontal ?? (abs(value.translation.width) > abs(value.translation.height))
+                state = PlayerSwipe(horizontal: horizontal, distance: horizontal ? value.translation.width : value.translation.height)
+            }
+            .onEnded { value in
+                let horizontal = swipe?.horizontal ?? (abs(value.translation.width) > abs(value.translation.height))
+                let distance = horizontal ? value.translation.width : value.translation.height
+                let projected = horizontal ? value.predictedEndTranslation.width : value.predictedEndTranslation.height
+                let direction: CGFloat = distance < 0 ? -1 : 1
+                let threshold: CGFloat = horizontal ? 68 : 96
+                let flick = abs(distance) >= 24 && projected * direction >= threshold * 1.5
+                guard abs(distance) >= threshold || flick else { return }
+
+                if horizontal {
+                    let player = MusicPlayer.shared
+                    if distance < 0 { player.next() } else { player.previous(restartIfPlayed: false) }
+                    swipeFeedback += 1
+                } else if distance > 0 {
+                    dismissalOffset = PlayerSwipe(horizontal: false, distance: distance).verticalOffset
+                    dismiss()
+                }
+            }
     }
 
     @ViewBuilder private var background: some View {
@@ -116,12 +174,18 @@ struct NowPlayingView: View {
                         RoundedRectangle(cornerRadius: max(6, side * 0.08))
                             .strokeBorder(.white.opacity(0.13))
                     }
+                    .id(t.id)
+                    .transition(.opacity)
                     .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
                     .scaleEffect(reduceMotion || MusicPlayer.shared.playing ? 1 : 0.91)
                     .animation(reduceMotion ? nil : .spring(duration: 0.35), value: MusicPlayer.shared.playing)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: t.id)
+                    .offset(x: reduceMotion ? 0 : swipe?.artworkOffset ?? 0)
             }
             .aspectRatio(1, contentMode: .fit)
+            .contentShape(Rectangle())
+            .gesture(playerSwipe)
         }
     }
 
@@ -129,7 +193,7 @@ struct NowPlayingView: View {
     private func scrubber(_ t: MusicTrack) -> some View {
         let p = MusicPlayer.shared
         let d = max(t.duration, 0.01)
-        let now = scrubbing ?? p.time
+        let now = scrubFraction.map { $0 * d } ?? p.time
         return VStack(spacing: 6) {
             GeometryReader { g in
                 let w = g.size.width
@@ -141,16 +205,21 @@ struct NowPlayingView: View {
                             .offset(x: w * h.lowerBound / d)
                     }
                     Capsule().fill(Theme.ink).frame(width: max(0, w * min(1, now / d)), height: 5)
-                    Circle().fill(Theme.ink).frame(width: scrubbing == nil ? 13 : 20)
-                        .offset(x: w * min(1, now / d) - (scrubbing == nil ? 6.5 : 10))
+                    Circle().fill(Theme.ink).frame(width: 20)
+                        .scaleEffect(scrubFraction == nil || reduceMotion ? 0.65 : 1)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: scrubFraction != nil)
+                        .offset(x: w * min(1, now / d) - 10)
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { v in scrubbing = min(max(0, v.location.x / w), 1) * d }
+                    .updating($scrubFraction) { v, fraction, _ in
+                        guard w > 0 else { return }
+                        fraction = (v.location.x / w).clamped(0, 1)
+                    }
                     .onEnded { v in
-                        p.seek(to: min(max(0, v.location.x / w), 1) * d)
-                        scrubbing = nil
+                        guard w > 0, p.current?.id == t.id else { return }
+                        p.seek(to: (v.location.x / w).clamped(0, 1) * d)
                     })
             }
             .frame(height: 24)
@@ -163,6 +232,7 @@ struct NowPlayingView: View {
             }
             .foregroundStyle(Theme.muted)
         }
+        .sensoryFeedback(.selection, trigger: scrubFraction != nil) { _, active in active }
     }
 
     private var controls: some View {
@@ -170,9 +240,13 @@ struct NowPlayingView: View {
         return HStack {
             Button { p.shuffle.toggle() } label: {
                 Image(systemName: "shuffle").font(.system(size: 18)).foregroundStyle(p.shuffle ? Theme.accent : Theme.ink)
+                    .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? false : p.shuffle)
             }
+            .accessibilityLabel("Shuffle")
+            .accessibilityAddTraits(p.shuffle ? .isSelected : [])
             Spacer()
             Button { p.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 28)) }
+                .accessibilityLabel("Previous")
             Spacer()
             Button { p.toggle() } label: {
                 Image(systemName: p.playing ? "pause.fill" : "play.fill")
@@ -185,13 +259,18 @@ struct NowPlayingView: View {
             .accessibilityLabel(p.playing ? "Pause" : "Play")
             Spacer()
             Button { p.next() } label: { Image(systemName: "forward.fill").font(.system(size: 28)) }
+                .accessibilityLabel("Next")
             Spacer()
             Button {
                 p.repeatMode = p.repeatMode == .off ? .all : p.repeatMode == .all ? .one : .off
             } label: {
                 Image(systemName: p.repeatMode == .one ? "repeat.1" : "repeat").font(.system(size: 18))
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                     .foregroundStyle(p.repeatMode == .off ? Theme.ink : Theme.accent)
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: p.repeatMode)
             }
+            .accessibilityLabel("Repeat")
+            .accessibilityValue(p.repeatMode == .off ? "Off" : p.repeatMode == .all ? "All songs" : "One song")
         }
     }
 

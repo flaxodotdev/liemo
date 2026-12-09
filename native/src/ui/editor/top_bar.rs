@@ -7,7 +7,7 @@ use gpui::{div, px, Context, FontWeight, Window};
 use gpui_component::input::Input;
 
 impl Editor {
-    pub(super) fn render_top_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let end = self.store.end();
         let badge = |content: gpui::Div| type_caption(div()).flex().items_center().gap_1().h(px(28.)).rounded_full().bg(surface1()).px_3().text_color(ink_muted()).child(content);
         div()
@@ -35,6 +35,7 @@ impl Editor {
                     .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))),
             )
             .child(div().relative().w(px(224.)).child(self.track_bounds("input:name")).child(Input::new(&self.name_input).appearance(false).aria_label("Project name")))
+            .child(self.render_page_switcher(window, cx))
             .child(badge(div().flex().gap_1().child(format!("{} · {} ·", self.project.format_label(), self.project.aspect_key())).child(timecode(format!("{} fps", self.project.fps), 12.).text_color(ink()))))
             .child(badge(div().flex().gap_1().child("Length").child(timecode(tc(end), 12.).text_color(ink()))))
             .child(self.render_save_indicator(cx))
