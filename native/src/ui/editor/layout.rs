@@ -101,6 +101,19 @@ impl Editor {
     }
 
     pub(super) fn toggle_panel(&mut self, e: Edge, cx: &mut Context<Self>) {
+        if !matches!(self.page, super::EditorPage::Edit | super::EditorPage::Export) {
+            // Other pages pick their own panels; a toggle there overrides that page's set.
+            let (mut lib, mut insp, mut tl) = self.panels_now();
+            match e {
+                Edge::Library => lib = !lib,
+                Edge::Inspector => insp = !insp,
+                Edge::Timeline => tl = !tl,
+                Edge::Agent => return self.toggle_agent(cx),
+            }
+            self.page_panels.insert(self.page, (lib, insp, tl));
+            cx.notify();
+            return;
+        }
         match e {
             Edge::Library => self.layout.lib = !self.layout.lib,
             Edge::Inspector => self.layout.insp = !self.layout.insp,

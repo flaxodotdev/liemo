@@ -96,6 +96,16 @@ impl Editor {
                         cx.notify();
                     })),
             )
+            .child(
+                button("freeze", Variant::Secondary, 32.)
+                    .child(icon("pause", 14., ink()))
+                    .child("Freeze")
+                    .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Hold the frame at the playhead for 2s  ⇧F").build(w, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.freeze_at_playhead();
+                        cx.notify();
+                    })),
+            )
             .child(icon_button("dup", "copy", "Duplicate clip", Some("⌘D"), 32., Variant::Secondary, cx.listener(|this, _, _, cx| {
                 this.store.duplicate();
                 cx.notify();

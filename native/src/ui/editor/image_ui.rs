@@ -7,25 +7,38 @@ use gpui::prelude::*;
 use gpui::{div, px, Context, Div, SharedString, Window};
 
 impl Editor {
-    /// Page switcher for the top bar (Assemble · Edit · Image · Look · Sound · Export).
+    /// Page bar along the bottom of the window (Assemble · Edit · Image · Look · Sound · Export),
+    /// as in Resolve, so the title bar stays for the project itself.
     pub(super) fn render_page_switcher(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let pages = [
-            EditorPage::Assemble,
-            EditorPage::Edit,
-            EditorPage::Image,
-            EditorPage::Look,
-            EditorPage::Sound,
-            EditorPage::Export,
+            (EditorPage::Assemble, "clapperboard"),
+            (EditorPage::Edit, "film"),
+            (EditorPage::Image, "image"),
+            (EditorPage::Look, "blend"),
+            (EditorPage::Sound, "audio-lines"),
+            (EditorPage::Export, "download"),
         ];
-        div().flex().items_center().gap(px(2.)).rounded(px(10.)).bg(surface1()).p(px(2.)).children(pages.into_iter().map(|p| {
+        div().flex_none().flex().justify_center().child(div().flex().items_center().gap(px(2.)).children(pages.into_iter().map(|(p, ic)| {
             let on = self.page == p;
-            button(SharedString::from(format!("page-{}", p.id())), if on { Variant::Primary } else { Variant::Ghost }, 28.)
+            let color = if on { ink() } else { ink_muted() };
+            div()
+                .id(SharedString::from(format!("page-{}", p.id())))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .cursor_pointer()
                 .text_size(px(12.))
-                .px_2()
+                .text_color(color)
+                .when(on, |d| d.bg(surface1()))
+                .hover(|s| s.text_color(ink()))
+                .child(icon(ic, 14., color))
                 .child(p.label())
                 .on_click(cx.listener(move |this, _, window, cx| this.set_page(p, window, cx)))
                 .into_any_element()
-        }))
+        })))
     }
 
     /// Tool rail shown above the stage on the Image page.

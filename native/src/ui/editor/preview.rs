@@ -592,8 +592,9 @@ impl Editor {
         if self.image_tool == ImageTool::Crop {
             if let Some(c) = visible.as_ref().filter(|c| c.croppable() && c.rot.abs() <= 0.5) {
                 let crop = c.crop.clone().unwrap_or_default().clamped();
-                let (x0, y0) = (crop.left as f32 * W(), crop.top as f32 * H());
-                let (x1, y1) = (W() * (1.0 - crop.right as f32), H() * (1.0 - crop.bottom as f32));
+                let pb = crate::render::compositor::picture_box(c);
+                let (x0, y0) = (pb.x + crop.left as f32 * pb.w, pb.y + crop.top as f32 * pb.h);
+                let (x1, y1) = (pb.x + pb.w * (1.0 - crop.right as f32), pb.y + pb.h * (1.0 - crop.bottom as f32));
                 let corners_pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
                 let canvas_pts: Vec<(f32, f32)> = corners_pts.iter().map(|(x, y)| to_canvas(c, *x, *y)).collect();
                 // Dim outside the kept region.

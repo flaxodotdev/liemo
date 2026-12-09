@@ -3,7 +3,7 @@
 // sharp at any output size.
 
 use super::canvas::{pixmap, Canvas};
-use super::textclip::draw_text;
+use super::textclip::{draw_text, Rect};
 use crate::fx::engines::run_effects;
 use crate::fx::transitions::{transition_def, TransitionDef};
 use crate::model::assets::{asset, bitmap_of, Asset};
@@ -44,19 +44,46 @@ pub fn draw_cover(c: &mut Canvas, src: &Pixmap, w: f32, h: f32) {
     c.draw_image_scaled(src, (w - sw * k) / 2.0, (h - sh * k) / 2.0, sw * k, sh * k);
 }
 
-/// Apply source crop fractions to a pixmap. Returns `src` unchanged when crop is identity.
-fn crop_pixmap<'a>(src: &'a Pixmap, crop: Option<&Crop>, owned: &'a mut Option<Pixmap>) -> &'a Pixmap {
-    let Some(c) = crop.filter(|c| !c.is_identity()) else {
-        return src;
-    };
-    let c = c.clone().clamped();
-    let (w, h) = (src.width() as f32, src.height() as f32);
-    let x = (c.left as f32) * w;
-    let y = (c.top as f32) * h;
-    let cw = (w * (1.0 - c.left - c.right) as f32).max(1.0);
-    let ch = (h * (1.0 - c.top - c.bottom) as f32).max(1.0);
-    *owned = Some(super::canvas::crop(src, x, y, cw, ch));
-    owned.as_ref().unwrap()
+/// Match compositor placement: V1 photos/videos cover-fill the frame; on other tracks the whole
+/// picture is letterboxed — selection handles must hug that picture, not the empty bars.
+pub fn picture_box(c: &Clip) -> Rect {
+    let full = Rect { x: 0.0, y: 0.0, w: W(), h: H() };
+    let Some(a) = asset(&c.asset) else { return full };
+    let (sw, sh) = match a.kind {
+        AssetType::Photo => a
+            .bitmap
+            .as_ref()
+            .map(|b| (b.width() as f32, b.height() as f32))
+            .or_else(|| a.media.as_ref().map(|m| (m.width.max(1) as f32, m.height.max(1) as f32))),
+        AssetType::Video | AssetType::Image | AssetType::Scene => {
+            a.media.as_ref().map(|m| (m.width.max(1) as f32, m.height.max(1) as f32))
+        }
+        _ => None,
+    }
+    .unwrap_or((W(), H()));
+    if sw <= 1.0 || sh <= 1.0 {
+        return full;
+    }
+    let cover = (c.track == "V1" || c.fill_canvas) && matches!(c.kind, AssetType::Photo | AssetType::Video | AssetType::Scene);
+    if cover {
+        return full;
+    }
+    let k = (W() / sw).min(H() / sh);
+    let (dw, dh) = (sw * k, sh * k);
+    Rect { x: (W() - dw) / 2.0, y: (H() - dh) / 2.0, w: dw, h: dh }
+}
+
+/// Limit drawing to the part of the clip's picture its crop keeps. The picture stays the same
+/// size and place; what's cropped away is simply not drawn, so what's below shows through.
+fn clip_to_crop(c: &mut Canvas, clip: &Clip) -> bool {
+    let Some(k) = clip.active_crop() else { return false };
+    let b = picture_box(clip);
+    let (l, t, r, bt) = (k.left as f32, k.top as f32, k.right as f32, k.bottom as f32);
+    c.save();
+    c.begin_path();
+    c.rect(b.x + l * b.w, b.y + t * b.h, b.w * (1.0 - l - r), b.h * (1.0 - t - bt));
+    c.clip();
+    true
 }
 
 /// Draw a clip's content with its transform, in 1280×720 units.
@@ -64,8 +91,8 @@ fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, fram
     let lt = t - clip.start;
     let st = clip.in_ + clip.src_offset(lt);
     place(c, clip, a.kind, lt);
-    // Source crop only for Photo / Video / Image (never Overlay/Scene — even if crop is set).
-    let crop = clip.active_crop();
+    // Crop only for Photo / Video / Image (never Overlay/Scene — even if crop is set).
+    let cropped = clip_to_crop(c, clip);
     match a.kind {
         AssetType::Scene if a.shader.is_some() => {
             // Rendered at the layer's pixel size, then placed like any full frame.
@@ -80,15 +107,12 @@ fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, fram
         }
         AssetType::Image => {
             if let Some(b) = bitmap_of(a) {
-                let mut owned = None;
-                let src = crop_pixmap(&b, crop.as_ref(), &mut owned);
-                c.draw_image_scaled(src, 0.0, 0.0, W(), H());
+                c.draw_image_scaled(&b, 0.0, 0.0, W(), H());
             }
         }
         AssetType::Photo => {
             if let Some(b) = &a.bitmap {
-                let mut owned = None;
-                let src = crop_pixmap(b, crop.as_ref(), &mut owned);
+                let src: &Pixmap = b;
                 // The main track fills the frame; on other tracks (stickers, picture-in-picture)
                 // the whole picture shows.
                 if clip.track == "V1" || clip.fill_canvas {
@@ -102,9 +126,7 @@ fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, fram
         }
         AssetType::Video => {
             if let Some(f) = frames.video(clip, st) {
-                let mut owned = None;
-                let src = crop_pixmap(&f, crop.as_ref(), &mut owned);
-                draw_cover(c, src, W(), H());
+                draw_cover(c, &f, W(), H());
             }
         }
         AssetType::Text => {
@@ -113,6 +135,9 @@ fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, fram
             }
         }
         _ => {}
+    }
+    if cropped {
+        c.restore();
     }
 }
 
@@ -581,3 +606,34 @@ pub fn render_frame(c: &mut Canvas, scene: &Scene, t: f64, frames: &mut dyn Fram
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::store::{default_tracks, make_clip};
+
+    /// Cropping cuts the picture away and leaves the frame empty there: what stays is the same
+    /// size and in the same place, not zoomed to fill the frame.
+    #[test]
+    fn crop_leaves_empty_space_without_rescaling() {
+        let (w, h) = (W().round() as u32, H().round() as u32);
+        let mut c = make_clip(&default_tracks(), 0.0, "im-grid", Some("V1"), Some(0.0)).unwrap();
+        let shot = |c: &Clip| {
+            let mut cv = Canvas::new(w, h);
+            draw_clip(&mut cv, c, 0.5, &mut NoFrames);
+            cv.into_pixmap()
+        };
+        let before = shot(&c);
+        c.crop = Some(Crop { left: 0.5, ..Default::default() });
+        let after = shot(&c);
+        let px = |pm: &Pixmap, x: u32, y: u32| pm.pixel(x, y).map(|p| (p.red(), p.green(), p.blue(), p.alpha())).unwrap();
+        for y in (0..h).step_by(37) {
+            for x in (0..w / 2 - 2).step_by(41) {
+                assert_eq!(px(&after, x, y).3, 0, "cropped side should be empty at {x},{y}");
+            }
+            for x in (w / 2 + 2..w).step_by(41) {
+                assert_eq!(px(&after, x, y), px(&before, x, y), "kept side moved at {x},{y}");
+            }
+        }
+    }
+}

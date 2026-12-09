@@ -4,6 +4,16 @@ What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
 ## Unreleased
 
+## 0.10.5
+
+### Better
+- **Page bar at the bottom**: Assemble, Edit, Image, Look, Sound and Export moved from the title bar to a slim bar along the bottom of the editor.
+- **Crop leaves empty space**: cropping now cuts the picture away and shows what's underneath, instead of zooming the rest to fill the frame. Crop handles line up with the result. Clips cropped in earlier versions will show the empty space too.
+- **Freeze frame within reach**: a Freeze button in the timeline toolbar and the ⇧F shortcut hold the frame under the playhead for 2 seconds, then the clip plays on.
+
+### Fixed
+- The Library, Timeline and Inspector toggles now work on the Assemble, Image, Look and Sound pages.
+
 ## 0.10.4
 
 ### Better

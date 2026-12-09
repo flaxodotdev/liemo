@@ -7,7 +7,7 @@ use gpui::{div, px, Context, FontWeight, Window};
 use gpui_component::input::Input;
 
 impl Editor {
-    pub(super) fn render_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_top_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let end = self.store.end();
         let badge = |content: gpui::Div| type_caption(div()).flex().items_center().gap_1().h(px(28.)).rounded_full().bg(surface1()).px_3().text_color(ink_muted()).child(content);
         div()
@@ -35,7 +35,6 @@ impl Editor {
                     .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))),
             )
             .child(div().relative().w(px(224.)).child(self.track_bounds("input:name")).child(Input::new(&self.name_input).appearance(false).aria_label("Project name")))
-            .child(self.render_page_switcher(window, cx))
             .child(badge(div().flex().gap_1().child(format!("{} · {} ·", self.project.format_label(), self.project.aspect_key())).child(timecode(format!("{} fps", self.project.fps), 12.).text_color(ink()))))
             .child(badge(div().flex().gap_1().child("Length").child(timecode(tc(end), 12.).text_color(ink()))))
             .child(self.render_save_indicator(cx))
@@ -51,6 +50,7 @@ impl Editor {
             .child({
                 // Panel toggles, as in VS Code's title bar.
                 use super::layout::Edge;
+                let (lib, insp, tl) = self.panels_now();
                 let t = |id: &'static str, ic: &'static str, tip: &'static str, key: &'static str, on: bool, e: Edge, cx: &mut Context<Self>| {
                     icon_button(id, ic, tip, Some(key), 32., Variant::Ghost, cx.listener(move |this, _, _, cx| this.toggle_panel(e, cx)))
                         .text_color(if on { ink() } else { ink_muted() })
@@ -60,9 +60,9 @@ impl Editor {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(t("tog-lib", "panel-left", "Library", "⌘B", self.layout.lib, Edge::Library, cx))
-                    .child(t("tog-tl", "panel-bottom", "Timeline", "⌘J", self.layout.tl, Edge::Timeline, cx))
-                    .child(t("tog-insp", "panel-right", "Inspector", "⌥⌘B", self.layout.insp, Edge::Inspector, cx))
+                    .child(t("tog-lib", "panel-left", "Library", "⌘B", lib, Edge::Library, cx))
+                    .child(t("tog-tl", "panel-bottom", "Timeline", "⌘J", tl, Edge::Timeline, cx))
+                    .child(t("tog-insp", "panel-right", "Inspector", "⌥⌘B", insp, Edge::Inspector, cx))
             })
             .child(
                 button("ai", Variant::Secondary, 40.)

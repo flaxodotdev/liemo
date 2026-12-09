@@ -110,7 +110,7 @@ pub enum Tool {
 }
 
 /// Workspace page (Resolve-style). Shares one Store; layout visibility overrides are ephemeral.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum EditorPage {
     Assemble,
     #[default]
@@ -334,6 +334,8 @@ pub struct Editor {
     pub tool: Tool,
     /// Resolve-style workspace page.
     pub page: EditorPage,
+    /// Panels toggled on pages other than Edit and Export (which use the saved layout), for this session.
+    pub page_panels: std::collections::HashMap<EditorPage, (bool, bool, bool)>,
     /// Image-page tool rail.
     pub image_tool: ImageTool,
     pub stage_guides: Vec<(bool, f32)>,
@@ -562,6 +564,7 @@ impl Editor {
             snap_drag: None,
             pick_fx: None,
             tool: Tool::Select,
+            page_panels: Default::default(),
             page: EditorPage::from_id(&crate::ui::prefs::get_str("editorPage").unwrap_or_default()),
             image_tool: ImageTool::Select,
             stage_guides: vec![],
@@ -944,6 +947,7 @@ impl Editor {
                 "escape" if self.pick_fx.is_some() => self.pick_fx = None,
                 "escape" if self.cinema => self.toggle_cinema(window, cx),
                 "escape" => s.select(None),
+                "f" if m.shift => self.freeze_at_playhead(),
                 "f" => self.toggle_cinema(window, cx),
                 "r" if m.shift => self.toggle_rulers(),
                 "2" if m.shift => self.zoom_to_selection(),
@@ -1822,8 +1826,9 @@ impl Editor {
         // Work in the clip's local space so transform doesn't skew the fractions.
         let (lx0, ly0) = geometry::to_local(&clip, start.0, start.1);
         let (lx1, ly1) = geometry::to_local(&clip, p.0, p.1);
-        let dx = ((lx1 - lx0) as f64) / W() as f64;
-        let dy = ((ly1 - ly0) as f64) / H() as f64;
+        let pb = crate::render::compositor::picture_box(&clip);
+        let dx = ((lx1 - lx0) / pb.w.max(1.0)) as f64;
+        let dy = ((ly1 - ly0) / pb.h.max(1.0)) as f64;
         let mut c = start_crop.clone();
         let aspect = {
             let kw = (1.0 - start_crop.left - start_crop.right).max(0.05);
@@ -1895,6 +1900,28 @@ impl Editor {
         );
     }
 
+    /// Freeze frame from the toolbar or ⇧F: the selected clip, or else the top picture clip
+    /// under the playhead, holds that frame for 2 seconds and then plays on.
+    pub fn freeze_at_playhead(&mut self) {
+        let t = self.store.time;
+        let sel = self.store.selected_clip().filter(|c| c.start - 1e-6 <= t && t <= c.start + c.dur + 1e-6).map(|c| c.id.clone());
+        let id = sel.or_else(|| {
+            self.store
+                .clips
+                .iter()
+                .filter(|c| c.visual() && c.kind != AssetType::Text && c.start <= t && t < c.start + c.dur)
+                .max_by_key(|c| self.store.tracks.iter().position(|tr| tr.id == c.track).map(|i| usize::MAX - i).unwrap_or(0))
+                .map(|c| c.id.clone())
+        });
+        match id {
+            Some(id) => {
+                self.store.freeze_frame(&id, 2.0);
+                self.restart_audio();
+            }
+            None => self.store.toast("Put the playhead over a video clip to freeze it"),
+        }
+    }
+
     pub fn set_page(&mut self, page: EditorPage, window: &mut Window, cx: &mut Context<Self>) {
         if page == EditorPage::Export {
             if !self.store.clips.is_empty() {
@@ -1916,6 +1943,14 @@ impl Editor {
 
     /// Panel visibility for the current page. Edit uses saved prefs; others are ephemeral.
     pub fn panels_now(&self) -> (bool, bool, bool) {
+        if let Some(&p) = self.page_panels.get(&self.page) {
+            return p;
+        }
+        self.page_default_panels()
+    }
+
+    /// What each page shows until its panels are toggled.
+    fn page_default_panels(&self) -> (bool, bool, bool) {
         match self.page {
             EditorPage::Edit => (self.layout.lib, self.layout.insp, self.layout.tl),
             EditorPage::Image => (false, true, false),
@@ -2332,6 +2367,7 @@ impl Render for Editor {
                     )
                     .when(self.agent.open, |d| d.child(self.splitter(layout::Edge::Agent, cx)).child(self.render_agent(cx))),
             ))
+            .when(!self.cinema, |d| d.child(self.render_page_switcher(window, cx)))
             .when(self.palette.open && self.export.is_none(), |d| d.child(self.render_palette(window, cx)))
             .when(self.brand_edit.is_some(), |d| d.child(self.render_brand(cx)))
             .when(self.check.is_some(), |d| d.child(self.render_check(cx)))
