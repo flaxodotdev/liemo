@@ -105,9 +105,9 @@ impl Editor {
                 cx.notify();
             })))
             .child(div().w(px(1.)).h(px(18.)).mx_1().bg(hairline()))
-            .child(div().w(px(170.)).child(segmented(
+            .child(div().w(px(242.)).child(segmented(
                 "editmode",
-                &[(EditMode::Insert, "Insert"), (EditMode::Overwrite, "Overwrite")],
+                &[(EditMode::Layer, "Layer"), (EditMode::Insert, "Insert"), (EditMode::Overwrite, "Overwrite")],
                 &edit_mode,
                 |_| false,
                 {
@@ -116,7 +116,11 @@ impl Editor {
                         ed.update(cx, |this, cx| {
                             if this.store.edit_mode != v {
                                 this.store.edit_mode = v;
-                                this.store.toast(if v == EditMode::Insert { "Insert: clips move along to make room" } else { "Overwrite: new clips cut into what's underneath" });
+                                this.store.toast(match v {
+                                    EditMode::Layer => "Layer: overlapping picture clips get a full-frame lane above",
+                                    EditMode::Insert => "Insert: clips move along to make room",
+                                    EditMode::Overwrite => "Overwrite: new clips cut into what's underneath",
+                                });
                             }
                             cx.notify();
                         })

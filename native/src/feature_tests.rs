@@ -416,8 +416,46 @@ fn dropping_on_a_busy_overlay_track_layers_above_it() {
     let pos = |id: &str| st.tracks.iter().position(|t| t.id == id).unwrap();
     assert_eq!(pos(&above) + 1, pos("V2"));
     assert!(pos("T1") < pos(&above));
-    // The main video and titles tracks never layer this way.
-    assert_eq!(st.stack_target("V1", 0.0, 100.0), "V1");
+    // Layer mode gives a busy main video lane another full-frame lane above it.
+    st.add_clip_exact("sc-coast", Some("V1"), 0.0).unwrap();
+    let main_above = st.stack_target("V1", 0.0, 100.0);
+    assert_ne!(main_above, "V1");
+    assert_eq!(st.track(&main_above).kind, crate::model::types::TrackKind::Video);
+}
+
+#[test]
+fn main_video_layer_preserves_both_clips_and_undo() {
+    let mut st = crate::model::store::Store::new("t".into(), vec![], default_tracks(), vec![]);
+    let a = st.add_clip_exact("sc-coast", Some("V1"), 0.0).unwrap();
+    let b = st.add_clip_exact("sc-drive", Some("V1"), 1.0).unwrap();
+    assert_eq!(st.clip(&a.id).unwrap().track, "V1");
+    assert_eq!(st.clip(&a.id).unwrap().dur, a.dur);
+    assert_ne!(st.clip(&b.id).unwrap().track, "V1");
+    assert!(st.clip(&b.id).unwrap().fill_canvas);
+    assert_eq!(st.track(&b.track).kind, crate::model::types::TrackKind::Video);
+    st.undo();
+    assert!(st.clip(&b.id).is_none());
+    assert_eq!(st.tracks.len(), default_tracks().len());
+    assert_eq!(st.clip(&a.id).unwrap().dur, a.dur);
+}
+
+#[test]
+fn video_dropped_on_still_stays_under_it_without_changing_still_framing() {
+    let mut st = crate::model::store::Store::new("t".into(), vec![], default_tracks(), vec![]);
+    let still_asset = crate::model::assets::images().into_iter().next().unwrap().id;
+    let still = st.add_clip_exact(&still_asset, Some("V1"), 0.0).unwrap();
+    let video = st.add_clip_exact("sc-drive", Some("V1"), 20.0).unwrap();
+    // Model an imported video while keeping this test independent of a media file.
+    st.update_clip(&video.id, |c| { c.kind = AssetType::Video; c.start = 1.0; });
+    st.settle(&video.id, false);
+    let still_after = st.clip(&still.id).unwrap();
+    assert_ne!(still_after.track, "V1");
+    assert!(still_after.fill_canvas);
+    assert_eq!(still_after.dur, still.dur);
+    assert_eq!(st.track(&still_after.track).kind, TrackKind::Video);
+    assert!(st.tracks.iter().position(|t| t.id == still_after.track).unwrap()
+        < st.tracks.iter().position(|t| t.id == "V1").unwrap());
+    assert_eq!(st.clip(&video.id).unwrap().track, "V1");
 }
 
 #[test]

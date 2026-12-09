@@ -1394,8 +1394,8 @@ impl Editor {
                     self.restart_audio();
                 } else if d.moved {
                     if d.group.is_empty() {
-                        // Stay where the pointer left the clip (no half-clip jump). Overlays
-                        // Place on Top inside settle; V1 follows Insert/Overwrite.
+                        // Keep the drop time. Layer mode puts overlapping picture clips on
+                        // full-frame lanes without cutting either one.
                         self.store.settle(&d.id, false);
                     } else {
                         let mut ids: Vec<String> = d.group.iter().map(|(i, _)| i.clone()).collect();
@@ -2112,7 +2112,9 @@ impl Editor {
                 let mut time = snap_frame(self.time_at(pos.x));
                 // Overlay tracks layer what's dropped on them (see stack_target), so the drop
                 // lands right where it's let go.
-                let layers = self.store.track(&track).kind == crate::model::types::TrackKind::Overlay;
+                let layers = self.store.track(&track).kind == crate::model::types::TrackKind::Overlay
+                    || self.store.track(&track).kind == crate::model::types::TrackKind::Video
+                        && self.store.edit_mode == crate::model::store::EditMode::Layer;
                 if self.store.edit_mode == crate::model::store::EditMode::Insert && !layers {
                     // Same rule as the drop itself: inside a clip lands before it (first half) or after it.
                     if let Some(h) = self.store.clips.iter().find(|k| k.track == track && time > k.start && time < k.start + k.dur) {
@@ -2157,8 +2159,7 @@ impl Editor {
                     let def = self.store.track(default_track(kind)).name.clone();
                     self.store.toast(format!("{} doesn't take {} clips, so it went on {def}.", tr.name, format!("{kind:?}").to_lowercase()));
                 }
-                let track = if *ok { Some(self.store.stack_target(track, *time, asset(&p.id).map(|a| a.dur).unwrap_or(1.0))) } else { None };
-                self.store.add_clip(&p.id, track.as_deref(), Some(*time));
+                self.store.add_clip(&p.id, if *ok { Some(track.as_str()) } else { None }, Some(*time));
             }
             _ => {}
         }

@@ -43,7 +43,7 @@ fn picture_local_rect(c: &Clip) -> Rect {
     if sw <= 1.0 || sh <= 1.0 {
         return full;
     }
-    let cover = c.track == "V1" && matches!(c.kind, AssetType::Photo | AssetType::Video | AssetType::Scene);
+    let cover = (c.track == "V1" || c.fill_canvas) && matches!(c.kind, AssetType::Photo | AssetType::Video | AssetType::Scene);
     if cover {
         return full;
     }

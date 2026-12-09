@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum EditMode {
     Insert,
     Overwrite,
+    Layer,
 }
 
 #[derive(Clone)]
@@ -232,12 +233,14 @@ pub fn make_clip(tracks: &[Track], time: f64, asset_id: &str, track_id: Option<&
         Some(t) if accepts(tracks, t, a.kind) => t.to_string(),
         _ => home_track(tracks, a.kind),
     };
+    let fill_canvas = tracks.iter().any(|t| t.id == track && t.kind == TrackKind::Video);
     Some(Clip {
         id: next_id(),
         asset: asset_id.into(),
         kind: a.kind,
         name: a.name.clone(),
         track,
+        fill_canvas,
         start: snap_frame(start.unwrap_or(time).max(0.0)),
         dur: if a.kind == AssetType::Music { a.dur.min(24.0) } else { a.dur },
         in_: 0.0,
@@ -347,7 +350,7 @@ impl Store {
     pub fn new(name: String, clips: Vec<Clip>, tracks: Vec<Track>, pool: Vec<String>) -> Self {
         sync_clip_seq(&clips);
         Store {
-            name, time: 0.0, playing: false, zoom: 60.0, snap: true, looping: false, guides: false, edit_mode: EditMode::Overwrite,
+            name, time: 0.0, playing: false, zoom: 60.0, snap: true, looping: false, guides: false, edit_mode: EditMode::Layer,
             selected: None, multi: vec![], markers: vec![], in_out: (None, None), tracks: if tracks.is_empty() { default_tracks() } else { tracks }, clips, pool,
             past: vec![], future: vec![], editing: false, clipboard: vec![], toasts: vec![], rev: 0,
         }
@@ -394,11 +397,11 @@ impl Store {
         if clips.iter().any(|c| c.id == id && c.kind == AssetType::Text && self.tracks.iter().any(|t| t.id == c.track && t.kind == TrackKind::Text)) {
             return clips;
         }
-        // Overlay tracks Place on Top (stack_target) instead of Insert-push or Overwrite-cut.
-        if clips.iter().any(|c| c.id == id && self.tracks.iter().any(|t| t.id == c.track && t.kind == TrackKind::Overlay)) {
+        // Picture lanes in Layer mode keep both clips; a busy lane was given a new one above.
+        if clips.iter().any(|c| c.id == id && self.tracks.iter().any(|t| t.id == c.track && (t.kind == TrackKind::Overlay || t.kind == TrackKind::Video && self.edit_mode == EditMode::Layer))) {
             return clips;
         }
-        if self.edit_mode == EditMode::Overwrite {
+        if self.edit_mode != EditMode::Insert {
             return resolve_overlaps(&clips, id);
         }
         let (out, moved) = push_overlaps(&clips, id, snap_into_place);
@@ -530,7 +533,10 @@ impl Store {
         let mut order: Vec<(f64, String)> = ids.iter().filter_map(|id| self.clip(id).map(|c| (c.start, id.clone()))).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, id) in order {
-            self.stack_overlay_if_busy(&id);
+            if let Some(c) = self.clip(&id).cloned() {
+                self.move_stills_above_video(&c);
+            }
+            self.stack_picture_if_busy(&id);
             let clips = self.clips.clone();
             self.clips = self.place(clips, &id, false, true);
         }
@@ -547,6 +553,9 @@ impl Store {
     }
     fn add_clip_with(&mut self, asset_id: &str, track_id: Option<&str>, start: Option<f64>, snap_into_place: bool) -> Option<Clip> {
         let mut c = make_clip(&self.tracks, self.time, asset_id, track_id, start)?;
+        if self.locked(&c.track) { return None; }
+        self.push_past();
+        self.move_stills_above_video(&c);
         // An overlay added without a track goes on the first overlay track that's free at that
         // moment, or a new one in front: overlays stack instead of pushing each other along.
         if track_id.is_none() && c.track == "V2" && self.clips.iter().any(|k| k.track == "V2" && k.start < c.start + c.dur - EPS && k.start + k.dur > c.start + EPS) {
@@ -566,10 +575,7 @@ impl Store {
         if c.kind != AssetType::Text {
             c.track = self.stack_target_excluding(&c.track, c.start, c.dur, None);
         }
-        if self.locked(&c.track) {
-            return None;
-        }
-        self.push_past();
+        c.fill_canvas = self.track(&c.track).kind == TrackKind::Video;
         let mut clips = self.clips.clone();
         clips.push(c.clone());
         self.clips = self.place(clips, &c.id, snap_into_place, true);
@@ -578,8 +584,10 @@ impl Store {
         self.clip(&c.id).cloned().or(Some(c))
     }
     pub fn update_clip(&mut self, id: &str, f: impl FnOnce(&mut Clip)) {
+        let video_tracks: Vec<String> = self.tracks.iter().filter(|t| t.kind == TrackKind::Video).map(|t| t.id.clone()).collect();
         if let Some(c) = self.clips.iter_mut().find(|c| c.id == id) {
             f(c);
+            c.fill_canvas = video_tracks.contains(&c.track);
             self.rev += 1;
         }
     }
@@ -698,24 +706,45 @@ impl Store {
         self.changed();
         self.toast(format!("Duplicated to {}", tc(d.start)));
     }
-    /// Fit the clip into its track after a drag or precise place (no new history entry).
-    /// Overlay tracks Place on Top when busy; V1 follows Insert/Overwrite. `snap_into_place`
-    /// only affects Insert on non-overlay tracks (library-style half-clip landing).
+    /// Fit a dragged clip into its track. Layer mode keeps busy full-frame lanes intact.
     pub fn settle(&mut self, id: &str, snap_into_place: bool) {
-        self.stack_overlay_if_busy(id);
+        if let Some(c) = self.clip(id).cloned() {
+            self.move_stills_above_video(&c);
+        }
+        self.stack_picture_if_busy(id);
         let clips = self.clips.clone();
         self.clips = self.place(clips, id, snap_into_place, true);
         self.changed();
     }
-    /// If `id` sits on an overlay track that already has another clip in that span, move it onto
-    /// a new overlay track above (Resolve Place on Top). No-op on V1 / audio / free slots.
+    /// When a background video lands on a still, keep the video on V1 and lift the stills.
+    /// The new picture lane uses main-video framing, so this changes depth without changing fit.
+    fn move_stills_above_video(&mut self, video: &Clip) {
+        if self.edit_mode != EditMode::Layer || video.track != "V1" || video.kind != AssetType::Video {
+            return;
+        }
+        let covered: Vec<String> = self.clips.iter()
+            .filter(|c| c.id != video.id && c.track == "V1" && c.start < video.start + video.dur - EPS && c.start + c.dur > video.start + EPS)
+            .map(|c| c.id.clone()).collect();
+        if covered.is_empty() || self.clips.iter().any(|c| covered.contains(&c.id) && !matches!(c.kind, AssetType::Photo | AssetType::Image)) {
+            return;
+        }
+        let Some(i) = self.tracks.iter().position(|t| t.id == "V1") else { return };
+        let n = self.tracks.iter().filter(|t| t.kind == TrackKind::Video).count() + 1;
+        let above = self.insert_track_at(TrackKind::Video, Some(format!("Main video {n}")), Some(i));
+        for c in self.clips.iter_mut().filter(|c| covered.contains(&c.id)) {
+            c.track = above.clone();
+            c.fill_canvas = true;
+        }
+        self.toast("Kept the video underneath; moved the still above without trimming it");
+    }
+    /// If a picture lane is busy, move the clip onto a matching lane above.
     /// Text stays on the lane you chose so it can sit between picture layers.
-    fn stack_overlay_if_busy(&mut self, id: &str) {
+    fn stack_picture_if_busy(&mut self, id: &str) {
         let Some(c) = self.clip(id).cloned() else { return };
         if c.kind == AssetType::Text {
             return;
         }
-        if !self.tracks.iter().any(|t| t.id == c.track && t.kind == TrackKind::Overlay) {
+        if !self.tracks.iter().any(|t| t.id == c.track && (t.kind == TrackKind::Overlay || t.kind == TrackKind::Video && self.edit_mode == EditMode::Layer)) {
             return;
         }
         let target = self.stack_target_excluding(&c.track, c.start, c.dur, Some(id));
@@ -724,6 +753,7 @@ impl Store {
         }
         if let Some(clip) = self.clips.iter_mut().find(|x| x.id == id) {
             clip.track = target.clone();
+            clip.fill_canvas = self.tracks.iter().any(|t| t.id == target && t.kind == TrackKind::Video);
         }
         let name = self.track(&target).name.clone();
         self.toast(format!("Placed on {name}"));
@@ -785,7 +815,10 @@ impl Store {
         let first = src[0].start;
         let mut ids = vec![];
         for c in src {
-            let n = Clip { id: next_id(), start: snap_frame(at + c.start - first), ..c };
+            let mut n = Clip { id: next_id(), start: snap_frame(at + c.start - first), ..c };
+            self.move_stills_above_video(&n);
+            n.track = self.stack_target_excluding(&n.track, n.start, n.dur, None);
+            n.fill_canvas = self.track(&n.track).kind == TrackKind::Video;
             let mut clips = self.clips.clone();
             clips.push(n.clone());
             self.clips = self.place(clips, &n.id, snap_into_place, true);
@@ -1291,9 +1324,8 @@ impl Store {
     pub fn add_track(&mut self, kind: TrackKind, name: Option<String>) -> String {
         self.add_track_at(kind, name, None)
     }
-    /// A clip dropped on an overlay track where something already is: a new overlay track right
-    /// above that one takes it, so pictures layer instead of pushing each other along. Otherwise
-    /// the track itself.
+    /// A busy picture lane gets a matching lane directly above it.
+    #[cfg(test)]
     pub fn stack_target(&mut self, track: &str, start: f64, dur: f64) -> String {
         self.stack_target_excluding(track, start, dur, None)
     }
@@ -1304,12 +1336,14 @@ impl Store {
         let busy = self.clips.iter().any(|k| {
             exclude != Some(k.id.as_str()) && k.track == track && k.start < start + dur - EPS && k.start + k.dur > start + EPS
         });
-        if self.tracks[i].kind != TrackKind::Overlay || !busy {
+        let kind = self.tracks[i].kind;
+        if !busy || !(kind == TrackKind::Overlay || kind == TrackKind::Video && self.edit_mode == EditMode::Layer) {
             return track.to_string();
         }
-        let n = self.tracks.iter().filter(|t| t.kind == TrackKind::Overlay).count() + 1;
+        let n = self.tracks.iter().filter(|t| t.kind == kind).count() + 1;
         // No history step here: the caller (drop / settle / add_clip) owns the undo entry.
-        self.insert_track_at(TrackKind::Overlay, Some(format!("Overlays {n}")), Some(i))
+        let name = if kind == TrackKind::Video { format!("Main video {n}") } else { format!("Overlays {n}") };
+        self.insert_track_at(kind, Some(name), Some(i))
     }
     /// Insert a track without pushing undo. Prefer `add_track_at` for user-facing "add track".
     fn insert_track_at(&mut self, kind: TrackKind, name: Option<String>, at: Option<usize>) -> String {
@@ -1320,7 +1354,6 @@ impl Store {
         };
         let n = (1..).find(|i| !self.tracks.iter().any(|t| t.id == format!("{prefix}{i}"))).unwrap();
         let id = format!("{prefix}{n}");
-        let kind = if kind == TrackKind::Video { TrackKind::Overlay } else { kind };
         let name = name.unwrap_or_else(|| match kind {
             TrackKind::Text => format!("Titles {n}"),
             TrackKind::Audio => format!("Audio {n}"),

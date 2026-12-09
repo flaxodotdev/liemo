@@ -4,6 +4,11 @@ What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
 ## Unreleased
 
+## 0.10.4
+
+### Better
+- **Full-frame picture layering**: Layer is the default timeline mode. Dropping or moving a picture onto an occupied main video lane creates a full-frame lane above without trimming either clip. When a video lands on a still, the still moves above and the video stays underneath. Insert and Overwrite remain available in the timeline toolbar.
+
 ## 0.10.3
 
 ### New

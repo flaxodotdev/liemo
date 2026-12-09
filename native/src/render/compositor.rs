@@ -91,7 +91,7 @@ fn draw_content(c: &mut Canvas, clip: &Clip, a: &Asset, t: f64, alpha: f32, fram
                 let src = crop_pixmap(b, crop.as_ref(), &mut owned);
                 // The main track fills the frame; on other tracks (stickers, picture-in-picture)
                 // the whole picture shows.
-                if clip.track == "V1" {
+                if clip.track == "V1" || clip.fill_canvas {
                     draw_cover(c, src, W(), H());
                 } else {
                     let (sw, sh) = (src.width() as f32, src.height() as f32);
@@ -496,7 +496,7 @@ fn draw_transition(c: &mut Canvas, w: &TransitionWindow, p: f64, t: f64, frames:
     };
     c.save();
     c.reset_transform();
-    if w.b.track == "V1" {
+    if w.b.track == "V1" || w.b.fill_canvas {
         run(c);
     } else {
         // Titles and overlays: the transition happens to the object, not the frame. On its own

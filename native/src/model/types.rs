@@ -420,6 +420,9 @@ pub struct Clip {
     pub kind: AssetType,
     pub name: String,
     pub track: String,
+    /// Full-frame picture placement on a video lane above V1.
+    #[serde(default)]
+    pub fill_canvas: bool,
     pub start: f64,
     pub dur: f64,
     #[serde(rename = "in")]
