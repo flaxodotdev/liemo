@@ -1,4 +1,5 @@
 import AVKit
+import MediaPlayer
 import CryptoKit
 import PhotosUI
 import SwiftUI
@@ -25,68 +26,55 @@ struct NowPlayingView: View {
     var body: some View {
         let p = MusicPlayer.shared
         ZStack {
-            background
+            (lyricsOpen ? Color(hex: 0x185649) : Theme.bg).ignoresSafeArea()
             if let t = p.current {
-                VStack(spacing: 18) {
-                    HStack {
-                        Button { dismiss() } label: { Image(systemName: "chevron.down").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true) }
-                            .accessibilityLabel("Close player")
-                        Spacer()
-                        VStack(spacing: 2) {
-                            Capsule()
-                                .fill(Theme.ink.opacity(0.27))
-                                .frame(width: 28, height: 3)
-                                .padding(.bottom, 3)
-                                .accessibilityHidden(true)
-                            Text(lyricsOpen ? "LYRICS" : t.album.isEmpty ? "YOUR MUSIC" : t.album.uppercased()).font(.caption2.bold()).tracking(1.3).lineLimit(1).foregroundStyle(Theme.muted)
-                            if !p.sound.isNormal { Text(soundLabel(p.sound)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent) }
+                GeometryReader { geo in
+                    let compact = geo.size.height < 500
+                    HStack(spacing: 28) {
+                        if compact && !lyricsOpen { stage(t).frame(maxWidth: geo.size.width * 0.4) }
+                        VStack(spacing: compact ? 2 : 12) {
+                            HStack {
+                                Button { dismiss() } label: {
+                                    Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                                        .liemoGlass(in: Circle(), interactive: true)
+                                }.accessibilityLabel("Close player")
+                                VStack(spacing: 3) {
+                                    Text(lyricsOpen ? "Lyrics" : "Now Playing").font(.headline)
+                                    if !t.album.isEmpty { Text(t.album).font(.caption).lineLimit(1).foregroundStyle(.secondary) }
+                                }.frame(maxWidth: .infinity).contentShape(Rectangle()).gesture(playerSwipe)
+                                Menu { more(t) } label: {
+                                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                                        .liemoGlass(in: Circle(), interactive: true)
+                                }.accessibilityLabel("More options")
+                            }
+                            if lyricsOpen {
+                                songInfo(t)
+                                PlaybackLyrics(track: t).id([t.id, t.title, t.artist, String(t.modified), String(t.size)])
+                            } else {
+                                if !compact {
+                                    stage(t).frame(maxHeight: .infinity)
+                                }
+                                songInfo(t)
+                            }
+                            scrubber(t).id(t.id)
+                            controls
+                            #if !targetEnvironment(simulator)
+                            if !compact && geo.size.height > 620 {
+                                HStack {
+                                    Image(systemName: "speaker.fill")
+                                    MusicVolume().frame(height: 30)
+                                    Image(systemName: "speaker.wave.3.fill")
+                                }.font(.footnote).foregroundStyle(.white.opacity(0.65))
+                            }
+                            #endif
+                            tools
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                        .gesture(playerSwipe)
-                        Spacer()
-                        Menu { more(t) } label: { Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true) }
-                            .accessibilityLabel("More options")
+                        .frame(maxWidth: 560)
                     }
-                    Spacer(minLength: 0)
-                    if lyricsOpen {
-                        PlaybackLyrics(track: t).id([t.id, t.title, t.artist, String(t.modified), String(t.size)])
-                    } else {
-                        stage(t)
-                    }
-                    Spacer(minLength: 0)
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(t.title).font(.system(size: 22, weight: .bold)).lineLimit(2)
-                            Text(t.artistName).font(.system(size: 16)).foregroundStyle(Theme.muted).lineLimit(1)
-                        }
-                        .id(t.id)
-                        .transition(.opacity)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: t.id)
-                        .contentShape(Rectangle())
-                        .gesture(playerSwipe)
-                        Button {
-                            var x = t
-                            x.favorite.toggle()
-                            MusicLibrary.shared.update(x)
-                        } label: {
-                            Image(systemName: t.favorite ? "heart.fill" : "heart").font(.system(size: 22))
-                                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                                .foregroundStyle(t.favorite ? Theme.danger : Theme.ink)
-                                .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: t.favorite)
-                                .frame(width: 44, height: 44)
-                                .liemoGlass(in: Circle(), tint: t.favorite ? Theme.danger.opacity(0.2) : nil, interactive: true)
-                        }
-                        .accessibilityLabel(t.favorite ? "Remove from favorites" : "Add to favorites")
-                    }
-                    scrubber(t)
-                        .id(t.id)
-                    controls
-                    tools
+                    .padding(.horizontal, compact ? 16 : 22)
+                    .padding(.bottom, compact ? 0 : 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 12)
                 .offset(y: reduceMotion ? 0 : dismissalOffset ?? swipe?.verticalOffset ?? 0)
             } else {
                 VStack(spacing: 12) {
@@ -145,21 +133,27 @@ struct NowPlayingView: View {
             }
     }
 
-    @ViewBuilder private var background: some View {
-        // The blurred cover fills the screen without widening it: a filled image sizes its
-        // container to itself, so it's an overlay on a layer the screen sizes.
-        Theme.bg
-            .overlay {
-                if let t = MusicPlayer.shared.current, let img = ArtCache.shared.image(t.id) {
-                    Image(uiImage: img).resizable().scaledToFill().blur(radius: 60).opacity(0.45)
-                } else {
-                    RadialGradient(colors: [Theme.accent.opacity(0.24), .clear], center: .topLeading,
-                                   startRadius: 0, endRadius: 460)
-                }
+    private func songInfo(_ t: MusicTrack) -> some View {
+        HStack(spacing: 10) {
+            if lyricsOpen { Artwork(id: t.id, has: t.hasArt, size: 52) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(t.title).font(lyricsOpen ? .headline : .title.bold())
+                Text(t.artistName).font(lyricsOpen ? .subheadline : .title3).foregroundStyle(.white.opacity(0.72))
             }
-            .overlay { LinearGradient(colors: [.clear, Theme.bg.opacity(0.9)], startPoint: .top, endPoint: .bottom) }
-            .clipped()
-            .ignoresSafeArea()
+            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle()).gesture(playerSwipe)
+            Button {
+                var updated = t
+                updated.favorite.toggle()
+                MusicLibrary.shared.update(updated)
+            } label: {
+                Image(systemName: t.favorite ? "heart.fill" : "heart")
+                    .font(.body.weight(.medium)).frame(width: 34, height: 34)
+                    .liemoGlass(in: Circle(), interactive: true)
+            }
+            .accessibilityLabel(t.favorite ? "Remove from favorites" : "Add to favorites")
+
+        }
     }
 
     @ViewBuilder private func stage(_ t: MusicTrack) -> some View {
@@ -171,14 +165,15 @@ struct NowPlayingView: View {
             GeometryReader { g in
                 let side = min(g.size.width, g.size.height)
                 Artwork(id: t.id, has: t.hasArt, size: side)
+                    .clipShape(RoundedRectangle(cornerRadius: side * 0.1))
                     .overlay {
-                        RoundedRectangle(cornerRadius: max(6, side * 0.08))
+                        RoundedRectangle(cornerRadius: side * 0.1)
                             .strokeBorder(.white.opacity(0.13))
                     }
                     .id(t.id)
                     .transition(.opacity)
                     .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
-                    .scaleEffect(reduceMotion || MusicPlayer.shared.playing ? 1 : 0.91)
+                    .scaleEffect(reduceMotion || MusicPlayer.shared.playing ? 1 : 0.96)
                     .animation(reduceMotion ? nil : .spring(duration: 0.35), value: MusicPlayer.shared.playing)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: t.id)
@@ -190,28 +185,26 @@ struct NowPlayingView: View {
         }
     }
 
-    /// The song's timeline: played part, the hook as a band, and a handle to drag.
+    /// Keep a generous touch target around the thin progress bar.
     private func scrubber(_ t: MusicTrack) -> some View {
         let p = MusicPlayer.shared
         let d = max(t.duration, 0.01)
         let now = scrubFraction.map { $0 * d } ?? p.time
-        return VStack(spacing: 6) {
+        return VStack(spacing: 0) {
             GeometryReader { g in
                 let w = g.size.width
+                let progress = min(1, max(0, now / d))
+                let diameter: CGFloat = scrubFraction == nil ? 12 : 16
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.ink.opacity(0.18)).frame(height: 5)
-                    if let h = t.hook {
-                        Capsule().fill(Theme.accent.opacity(p.looping ? 0.75 : 0.35))
-                            .frame(width: max(4, w * (h.upperBound - h.lowerBound) / d), height: 5)
-                            .offset(x: w * h.lowerBound / d)
-                    }
-                    Capsule().fill(Theme.ink).frame(width: max(0, w * min(1, now / d)), height: 5)
-                    Circle().fill(Theme.ink).frame(width: 20)
-                        .scaleEffect(scrubFraction == nil || reduceMotion ? 0.65 : 1)
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: scrubFraction != nil)
-                        .offset(x: w * min(1, now / d) - 10)
+                    Capsule().fill(.white.opacity(0.25))
+                    Capsule().fill(.white).frame(width: w * progress)
                 }
-                .frame(maxHeight: .infinity)
+                .frame(height: scrubFraction == nil ? 4 : 6)
+                .overlay(alignment: .leading) {
+                    Circle().fill(.white).frame(width: diameter, height: diameter)
+                        .offset(x: (w - diameter) * progress)
+                }
+                .frame(width: w, height: g.size.height)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .updating($scrubFraction) { v, fraction, _ in
@@ -220,101 +213,102 @@ struct NowPlayingView: View {
                     }
                     .onEnded { v in
                         guard w > 0, p.current?.id == t.id else { return }
-                        p.seek(to: (v.location.x / w).clamped(0, 1) * d)
+                        p.seekFromPlayer(to: (v.location.x / w).clamped(0, 1) * d, track: t)
                     })
             }
-            .frame(height: 24)
+            .frame(height: 44)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue(clock(now))
+            .accessibilityAdjustableAction { direction in
+                p.seekFromPlayer(to: now + (direction == .increment ? 5 : -5), track: t)
+            }
             HStack {
                 Text(clock(now)).font(.system(size: 12).monospacedDigit())
                 Spacer()
-                if p.looping, let h = t.hook { Text("Looping \(clock(h.lowerBound))–\(clock(h.upperBound))").font(.system(size: 11)).foregroundStyle(Theme.accent) }
+                if p.looping, let h = t.hook { Text("Looping \(clock(h.lowerBound))–\(clock(h.upperBound))").font(.system(size: 11)).foregroundStyle(Color.pink) }
                 Spacer()
-                Text("-" + clock(max(0, d - now))).font(.system(size: 12).monospacedDigit())
+                Text(clock(d)).font(.system(size: 12).monospacedDigit())
             }
-            .foregroundStyle(Theme.muted)
+            .foregroundStyle(.white.opacity(0.65))
         }
         .sensoryFeedback(.selection, trigger: scrubFraction != nil) { _, active in active }
     }
 
     private var controls: some View {
         let p = MusicPlayer.shared
-        return HStack {
+        return HStack(spacing: 0) {
             Button { p.shuffle.toggle() } label: {
-                Image(systemName: "shuffle").font(.system(size: 18)).foregroundStyle(p.shuffle ? Theme.accent : Theme.ink)
-                    .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? false : p.shuffle)
-            }
-            .accessibilityLabel("Shuffle")
-            .accessibilityAddTraits(p.shuffle ? .isSelected : [])
+                Image(systemName: "shuffle").frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true)
+                    .foregroundStyle(p.shuffle ? Color(hex: 0xc7f9dc) : .white.opacity(0.7))
+            }.accessibilityLabel("Shuffle").accessibilityAddTraits(p.shuffle ? .isSelected : [])
             Spacer()
-            Button { p.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 28)) }
-                .accessibilityLabel("Previous")
+            Button { p.previous() } label: {
+                Image(systemName: "backward.end.fill").frame(width: 48, height: 48).liemoGlass(in: Circle(), interactive: true)
+            }.accessibilityLabel("Previous")
             Spacer()
             Button { p.toggle() } label: {
                 Image(systemName: p.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 29, weight: .semibold))
-                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                    .animation(reduceMotion ? nil : .snappy, value: p.playing)
-                    .frame(width: 68, height: 68)
-                    .liemoGlass(in: Circle(), tint: .white.opacity(0.17), interactive: true)
-            }
-            .accessibilityLabel(p.playing ? "Pause" : "Play")
+                    .font(.title).foregroundStyle(.black).frame(width: 68, height: 68)
+                    .liemoGlass(in: Circle(), tint: .white, interactive: true)
+            }.accessibilityLabel(p.playing ? "Pause" : "Play")
             Spacer()
-            Button { p.next() } label: { Image(systemName: "forward.fill").font(.system(size: 28)) }
-                .accessibilityLabel("Next")
+            Button { p.next() } label: {
+                Image(systemName: "forward.end.fill").frame(width: 48, height: 48).liemoGlass(in: Circle(), interactive: true)
+            }.accessibilityLabel("Next")
             Spacer()
             Button {
                 p.repeatMode = p.repeatMode == .off ? .all : p.repeatMode == .all ? .one : .off
             } label: {
-                Image(systemName: p.repeatMode == .one ? "repeat.1" : "repeat").font(.system(size: 18))
-                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                    .foregroundStyle(p.repeatMode == .off ? Theme.ink : Theme.accent)
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: p.repeatMode)
-            }
-            .accessibilityLabel("Repeat")
-            .accessibilityValue(p.repeatMode == .off ? "Off" : p.repeatMode == .all ? "All songs" : "One song")
-        }
+                Image(systemName: p.repeatMode == .one ? "repeat.1" : "repeat").frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true)
+                    .foregroundStyle(p.repeatMode == .off ? .white.opacity(0.7) : Color(hex: 0xc7f9dc))
+            }.accessibilityLabel("Repeat").accessibilityValue(p.repeatMode.rawValue)
+        }.font(.title3)
+
     }
 
-    @ViewBuilder private var tools: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 5) { toolRow }
-        } else {
-            toolRow
-        }
-    }
-
-    private var toolRow: some View {
-        let p = MusicPlayer.shared
-        return HStack(spacing: 7) {
-            tool("Lyrics", "quote.bubble", on: lyricsOpen) {
+    private var tools: some View {
+        HStack {
+            Spacer()
+            Button {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { lyricsOpen.toggle() }
-            }
-            tool("Sound", "slider.horizontal.3", on: !p.sound.isNormal) { soundOpen = true }
-            tool(findingHook ? "Finding…" : "Loop", "repeat.circle", on: p.looping) {
-                findingHook = true
-                Task { await p.setLooping(!p.looping); findingHook = false }
-            }
-            .disabled(findingHook)
-            tool("Hook", "scissors", on: false) { hookOpen = true }
-            tool("Queue", "list.bullet", on: false) { queueOpen = true }
+            } label: {
+                Image(systemName: lyricsOpen ? "quote.bubble.fill" : "quote.bubble")
+                    .frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true)
+            }.accessibilityLabel("Lyrics").accessibilityAddTraits(lyricsOpen ? .isSelected : [])
+            Spacer()
+            MusicRoutePicker().frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true)
+            Spacer()
+            Button { queueOpen = true } label: {
+                Image(systemName: "list.bullet").frame(width: 44, height: 44).liemoGlass(in: Circle(), interactive: true)
+            }.accessibilityLabel("Queue")
+            Spacer()
         }
-    }
-
-    private func tool(_ name: String, _ icon: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 19))
-                Text(name).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
-            }
-            .frame(maxWidth: .infinity).frame(height: 56)
-            .foregroundStyle(Theme.ink)
-            .liemoGlass(in: RoundedRectangle(cornerRadius: 18), tint: on ? Theme.accent.opacity(0.38) : nil, interactive: true)
-        }
-        .accessibilityAddTraits(on ? .isSelected : [])
+        .font(.title2).foregroundStyle(.white.opacity(0.85))
     }
 
     @ViewBuilder private func more(_ t: MusicTrack) -> some View {
         let p = MusicPlayer.shared
+        Section {
+            Button { soundOpen = true } label: {
+                Label(p.sound.isNormal ? "Sound" : soundLabel(p.sound), systemImage: "slider.horizontal.3")
+            }
+            Button {
+                findingHook = true
+                Task { await p.setLooping(!p.looping); findingHook = false }
+            } label: {
+                Label(findingHook ? "Finding…" : p.looping ? "Stop Loop" : "Loop Hook", systemImage: "repeat.circle")
+            }.disabled(findingHook)
+            Button { hookOpen = true } label: { Label("Edit Hook", systemImage: "scissors") }
+        }
+        Section {
+            Toggle("Shuffle", systemImage: "shuffle", isOn: Binding(get: { p.shuffle }, set: { p.shuffle = $0 }))
+            Picker("Repeat", selection: Binding(get: { p.repeatMode }, set: { p.repeatMode = $0 })) {
+                Text("Off").tag(RepeatMode.off)
+                Text("All").tag(RepeatMode.all)
+                Text("One").tag(RepeatMode.one)
+            }
+        }
         Menu {
             Button("15 minutes") { p.sleep(after: 15) }
             Button("30 minutes") { p.sleep(after: 30) }
@@ -344,16 +338,48 @@ struct NowPlayingView: View {
     }
 }
 
+private extension MusicPlayer {
+    func seekFromPlayer(to seconds: Double, track: MusicTrack) {
+        guard current?.id == track.id else { return }
+        if looping, current?.hook?.contains(seconds) != true {
+            Task {
+                guard current?.id == track.id else { return }
+                await setLooping(false)
+                if current?.id == track.id { seek(to: seconds) }
+            }
+        } else {
+            seek(to: seconds)
+        }
+    }
+}
+
+private struct MusicVolume: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView()
+        view.tintColor = .white.withAlphaComponent(0.8)
+        return view
+    }
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+
+private struct MusicRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .white
+        view.activeTintColor = .systemPink
+        return view
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
 private struct PlaybackLyrics: View {
     let track: MusicTrack
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loaded = false
     @State private var browsing = false
     @State private var lookupAttempt = 0
-    @State private var analyzing = false
     @State private var plain = ""
     @State private var lines: [LyricLine] = []
-    @State private var peaks: [Float] = []
 
     var body: some View {
         Group {
@@ -373,25 +399,18 @@ private struct PlaybackLyrics: View {
                 .padding(18)
             } else {
                 VStack(spacing: 16) {
-                    waveform
-                        .frame(height: 90)
-                        .accessibilityHidden(true)
+                    Image(systemName: "quote.bubble").font(.largeTitle).accessibilityHidden(true)
                     Text("No lyrics available")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.white.opacity(0.75))
                     Button("Try again") { lookupAttempt += 1 }
-                        .disabled(analyzing)
+                        .musicButton()
                         .font(.footnote.weight(.semibold))
                 }
                 .padding(.horizontal, 22)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 24)
-                .fill(.linearGradient(colors: [Theme.accent.opacity(0.26), .black.opacity(0.35)],
-                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
         .task(id: lookupAttempt) { await loadLyrics() }
     }
 
@@ -435,11 +454,6 @@ private struct PlaybackLyrics: View {
         lines = result.syncedLines
         plain = result.plain?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         loaded = true
-        if lines.isEmpty && plain.isEmpty && peaks.isEmpty {
-            analyzing = true
-            defer { analyzing = false }
-            peaks = await HookFinder.analyze(track.url, bins: 640)?.peaks ?? []
-        }
     }
 
     private var syncedLyrics: some View {
@@ -452,61 +466,41 @@ private struct PlaybackLyrics: View {
                         let line = lines[index]
                         Button {
                             browsing = false
-                            Task {
-                                if player.looping && track.hook?.contains(line.time) != true {
-                                    await player.setLooping(false)
-                                }
-                                guard player.current?.id == track.id else { return }
-                                player.seek(to: line.time)
-                            }
+                            player.seekFromPlayer(to: line.time, track: track)
                         } label: {
                             Text(line.text)
-                                .font(.title.weight(.bold))
-                                .foregroundStyle(.white.opacity(active == index ? 1 : index < (active ?? 0) ? 0.48 : 0.7))
+                                .font(.title.weight(.heavy))
+                                .lineSpacing(3)
+                                .foregroundStyle(.white.opacity(active == index ? 1 : index < (active ?? 0) ? 0.7 : 0.54))
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .padding(.vertical, 7).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(active == index ? .isSelected : [])
                         .accessibilityHint("Seek to " + clock(line.time))
                         .id(index)
                     }
                 }
-                .padding(20)
+                .padding(.top, 16).padding(.bottom, 80)
             }
             .scrollIndicators(.hidden)
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in browsing = true })
             .overlay(alignment: .bottomTrailing) {
                 if browsing {
                     Button("Follow lyrics", systemImage: "scope") { browsing = false }
-                        .font(.footnote.bold()).buttonStyle(.borderedProminent).clipShape(Capsule()).padding(12)
+                        .font(.footnote.bold()).musicButton(prominent: true).padding(12)
                 }
             }
             .onChange(of: browsing ? nil : (active ?? 0), initial: true) { _, index in
                 guard let index else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                    scroll.scrollTo(index, anchor: .center)
+                    scroll.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.32))
                 }
             }
         }
     }
 
-    private var waveform: some View {
-        let player = MusicPlayer.shared
-        let progress = (player.time / max(track.duration, 0.01)).clamped(0, 1)
-        let center = reduceMotion ? peaks.count / 2 : Int(progress * Double(max(0, peaks.count - 1)))
-        return HStack(spacing: 3) {
-            ForEach(-15...15, id: \.self) { offset in
-                let index = center + offset
-                let level = peaks.indices.contains(index) ? CGFloat(peaks[index]) : 0
-                Capsule()
-                    .fill(.linearGradient(colors: [.white, Theme.accent], startPoint: .top, endPoint: .bottom))
-                    .opacity(0.3 + 0.7 * (1 - Double(abs(offset)) / 15))
-                    .frame(height: 4 + level * 78)
-            }
-        }
-        .animation(reduceMotion || !player.playing ? nil : .linear(duration: 0.1), value: center)
-    }
 }
 
 // MARK: - Sound
@@ -525,10 +519,8 @@ struct SoundSheet: View {
                             ForEach(SoundSettings.presets) { pr in
                                 Button { p.sound = pr.sound } label: {
                                     Text(pr.name).font(.system(size: 13, weight: .medium))
-                                        .padding(.horizontal, 12).frame(height: 32)
-                                        .background(p.sound == pr.sound ? Color.white : Theme.surface2, in: Capsule())
-                                        .foregroundStyle(p.sound == pr.sound ? Color.black : Theme.ink)
-                                }
+                                        .padding(.vertical, 4)
+                                }.musicButton(prominent: p.sound == pr.sound)
                             }
                         }
                     }
@@ -597,14 +589,14 @@ struct HookEditor: View {
                         HStack(alignment: .center, spacing: 1) {
                             ForEach(Array(peaks.enumerated()), id: \.offset) { i, v in
                                 let t = Double(i) / Double(max(1, peaks.count)) * d
-                                Capsule().fill(t >= start && t <= end ? Theme.accent : Theme.ink.opacity(0.3))
+                                Capsule().fill(t >= start && t <= end ? Color.pink : Theme.ink.opacity(0.3))
                                     .frame(maxWidth: .infinity).frame(height: max(2, CGFloat(v) * g.size.height))
                             }
                         }
                         .frame(maxHeight: .infinity)
                         if loading { ProgressView().frame(maxWidth: .infinity) }
                         // The band and its handles.
-                        Rectangle().fill(Theme.accent.opacity(0.12)).frame(width: max(2, x1 - x0)).offset(x: x0)
+                        Rectangle().fill(Color.pink.opacity(0.12)).frame(width: max(2, x1 - x0)).offset(x: x0)
                             .gesture(DragGesture().onChanged { v in
                                 let base = dragStart ?? (start, end)
                                 dragStart = base
@@ -626,11 +618,11 @@ struct HookEditor: View {
                 }
                 HStack(spacing: 10) {
                     Button { preview() } label: { Label("Hear it looped", systemImage: "repeat").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered)
+                        .musicButton()
                     Button {
                         if let f = found { start = f.lowerBound; end = f.upperBound; preview() }
                     } label: { Label("Find it for me", systemImage: "sparkles").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered).disabled(found == nil)
+                        .musicButton().disabled(found == nil)
                 }
                 if bpm > 0 {
                     HStack(spacing: 8) {
@@ -640,7 +632,7 @@ struct HookEditor: View {
                                 end = min(d, start + 60 / bpm * Double(beats))
                                 preview()
                             }
-                            .font(.system(size: 13)).buttonStyle(.bordered)
+                            .font(.system(size: 13)).musicButton()
                         }
                     }
                 }
@@ -671,7 +663,7 @@ struct HookEditor: View {
 
     private func handle(at x: CGFloat, move: @escaping (CGFloat) -> Void) -> some View {
         Capsule().fill(Color.white).frame(width: 6, height: 120)
-            .overlay(Capsule().stroke(Theme.accent, lineWidth: 2))
+            .overlay(Capsule().stroke(Color.pink, lineWidth: 2))
             .frame(width: 30)
             .contentShape(Rectangle())
             .offset(x: x - 15)
@@ -733,7 +725,7 @@ struct QueueSheet: View {
         HStack(spacing: 12) {
             Artwork(id: t.id, has: t.hasArt, size: 40, video: t.isVideo)
             VStack(alignment: .leading, spacing: 2) {
-                Text(t.title).font(.system(size: 14, weight: .medium)).foregroundStyle(current ? Theme.accent : Theme.ink).lineLimit(1)
+                Text(t.title).font(.system(size: 14, weight: .medium)).foregroundStyle(current ? Color.pink : Theme.ink).lineLimit(1)
                 Text(t.artistName).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer()

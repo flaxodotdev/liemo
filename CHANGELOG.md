@@ -4,6 +4,12 @@ What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
 ## Unreleased
 
+## 0.10.8
+
+### Music on iPhone and iPad
+- Seek with a simple progress bar and draggable handle. Tap any timed lyric to jump to that line or browse freely and return to the current verse.
+- Browse featured tracks, favorites and playlists from a redesigned Home and Library with native Liquid Glass controls on iOS 26.
+
 ## 0.10.7
 
 ### Music on iPhone and iPad

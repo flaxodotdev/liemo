@@ -11,8 +11,28 @@ enum AppMode: String { case editor, music }
 /// reverb and loop the part that hits.
 struct MusicHome: View {
     @AppStorage("liemo-mode") private var mode = AppMode.editor.rawValue
-    @State private var tab: MusicTab = .songs
+    private enum Page: String {
+        case home = "Home", library = "Library", favorites = "Favorites", search = "Search"
+        var icon: String {
+            switch self {
+            case .home: "house.fill"
+            case .library: "square.grid.2x2.fill"
+            case .favorites: "heart.fill"
+            case .search: "magnifyingglass"
+            }
+        }
+    }
+    private enum Feed: String, CaseIterable {
+        case all = "All", new = "Recently Added", popular = "Hot Tracks", liked = "Liked Songs"
+    }
+    private enum Shelf: String, CaseIterable {
+        case all = "All", liked = "Liked Songs", playlists = "Playlists", albums = "Albums", artists = "Artists", videos = "Videos", genres = "Genres"
+    }
+    @State private var feed: Feed = .all
+    @State private var shelf: Shelf = .all
+    @State private var page: Page = UserDefaults.standard.string(forKey: "music-test") == "shelf" ? .library : .home
     @State private var search = ""
+    @FocusState private var searching: Bool
     @State private var importing = false
     @State private var importingFolder = false
     @State private var settings = false
@@ -27,30 +47,78 @@ struct MusicHome: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
-                    if library.tracks.isEmpty && library.status == nil {
-                        empty
-                    } else {
-                        searchField
-                        if search.isEmpty { tabs }
-                        if let s = library.status {
-                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(s).font(.system(size: 13)).foregroundStyle(Theme.muted) }
+                    if let status = library.status {
+                        HStack { ProgressView(); Text(status).font(.footnote) }
+                    }
+                    switch page {
+                    case .home:
+                        if library.tracks.isEmpty {
+                            if library.status == nil { empty }
+                        } else { highlights }
+                    case .library:
+                        chips(Shelf.allCases, selection: $shelf)
+                        switch shelf {
+                        case .all:
+                            if library.tracks.isEmpty { empty }
+                            else { TrackList(tracks: SongSort.title.apply(library.tracks), reelSong: $reelSong) }
+                        case .liked: favorites
+                        case .playlists: content(.playlists)
+                        case .artists: content(.artists)
+                        case .albums: content(.albums)
+                        case .genres: content(.genres)
+                        case .videos: content(.videos)
                         }
-                        content
+                    case .favorites:
+                        favorites
+                    case .search:
+                        HStack {
+                            Image(systemName: "magnifyingglass")
+                            TextField("Songs, artists, albums", text: $search)
+                                .focused($searching).autocorrectionDisabled().submitLabel(.search).onSubmit { searching = false }.onAppear { searching = true }
+                            if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") } }
+                            if searching { Button("Done") { searching = false } }
+                        }.padding(14).liemoGlass(in: Capsule())
+                        if search.isEmpty { categories }
+                        else { SearchResults(query: search, reelSong: $reelSong) }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, player.current == nil ? 24 : 96)
+                .padding(.horizontal, 20).padding(.bottom, 24)
             }
+            .id(page)
+            .background(Theme.bg.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
             .scrollDismissesKeyboard(.immediately)
             .refreshable { await library.scan() }
-            .background(Theme.bg.ignoresSafeArea())
-            .navigationDestination(for: MusicRoute.self) { r in
-                MusicListPage(route: r, reelSong: $reelSong).toolbarBackground(Theme.bg, for: .navigationBar)
+            .navigationDestination(for: MusicTab.self) { tab in
+                ScrollView {
+                    content(tab).padding(.horizontal, 20).padding(.bottom, 24)
+                }
+                .background(Theme.bg.ignoresSafeArea())
+                .navigationTitle(tab.title)
             }
-            .overlay(alignment: .bottom) {
-                if player.current != nil { MiniPlayer { nowPlaying = true }.padding(.horizontal, 10).padding(.bottom, 6) }
+            .navigationDestination(for: MusicRoute.self) { r in
+                MusicListPage(route: r, reelSong: $reelSong)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
+                if player.current != nil { MiniPlayer { nowPlaying = true } }
+                if !searching {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 0) {
+                            ForEach([Page.home, .library, .favorites], id: \.self) { dockItem($0) }
+                            Button { settings = true } label: {
+                                Image(systemName: "person.crop.circle").font(.title3)
+                                    .frame(minWidth: 42, maxWidth: .infinity, minHeight: 46)
+                            }.accessibilityLabel("Music Settings")
+                        }.padding(4).liemoGlass(in: Capsule())
+                        dockItem(.search).padding(4).liemoGlass(in: Circle(), interactive: true)
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.bottom, 6)
+        }
+        .tint(.white)
         .task {
             await library.scan()
             // For checks: `-music-test <steps>` (comma-separated: play, video, open, loop, sound,
@@ -93,29 +161,113 @@ struct MusicHome: View {
         } message: { Text(player.error ?? "") }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "music.note").font(.system(size: 20, weight: .semibold))
-            Text("Music").font(.system(size: 22, weight: .semibold))
-            Spacer()
-            Button { mode = AppMode.editor.rawValue } label: {
-                Label("Editor", systemImage: "film").font(.system(size: 15, weight: .semibold))
-                    .padding(.horizontal, 14).frame(height: 36)
-                    .background(Theme.surface2, in: Capsule()).foregroundStyle(Theme.ink)
+    private func dockItem(_ item: Page) -> some View {
+        let selected = item == page
+        return Button {
+            path = NavigationPath()
+            page = item
+            searching = item == .search
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: item.icon).font(.body)
+                if selected && item != .search { Text(item.rawValue).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.75) }
             }
-            Menu {
-                Button { importing = true } label: { Label("Songs and videos", systemImage: "doc.badge.plus") }
-                Button { importingFolder = true } label: { Label("A folder", systemImage: "folder.badge.plus") }
-            } label: {
-                Image(systemName: "plus").font(.system(size: 16, weight: .semibold))
-                    .frame(width: 36, height: 36).background(Color.white, in: Circle()).foregroundStyle(.black)
+            .padding(.horizontal, selected && item != .search ? 9 : 0)
+            .frame(minWidth: selected && item != .search ? 94 : 42, maxWidth: item == .search ? 46 : .infinity, minHeight: 46)
+            .background(selected ? Color.white.opacity(0.18) : .clear, in: Capsule())
+            .overlay { if selected { Capsule().strokeBorder(.white.opacity(0.25)) } }
+            .foregroundStyle(.white)
+        }.accessibilityLabel(item.rawValue).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var favorites: some View {
+        let liked = library.tracks.filter(\.favorite)
+        if liked.isEmpty {
+            ContentUnavailableView("No favorites yet", systemImage: "heart", description: Text("Tap the heart on a song to keep it here."))
+        } else { TrackList(tracks: liked, reelSong: $reelSong) }
+    }
+
+    private func chips<Option: RawRepresentable & Hashable>(_ options: [Option], selection: Binding<Option>) -> some View where Option.RawValue == String {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(options, id: \.self) { option in
+                    let selected = option == selection.wrappedValue
+                    Button { selection.wrappedValue = option } label: {
+                        Text(option.rawValue).font(.subheadline)
+                            .padding(.vertical, 5)
+                    }.musicButton(prominent: selected).accessibilityAddTraits(selected ? .isSelected : [])
+                }
             }
-            Button { settings = true } label: {
-                Image(systemName: "gearshape").font(.system(size: 16))
-                    .frame(width: 36, height: 36).background(Theme.surface2, in: Circle()).foregroundStyle(Theme.ink)
+        }.scrollClipDisabled()
+    }
+
+    private var highlights: some View {
+        let recent = library.tracks.sorted { $0.added > $1.added }
+        let hot = recent.filter { $0.plays > 0 }.sorted { $0.plays > $1.plays }
+        let popular = hot.isEmpty ? recent : hot
+        let tracks = feed == .new ? recent : feed == .liked ? recent.filter(\.favorite) : popular
+        let pool = Array((feed == .all ? recent : tracks).prefix(10))
+        let featured = feed == .all ? player.current.flatMap { $0.hasArt && !$0.isVideo ? $0 : nil } : nil
+        let others = pool.filter { $0.id != featured?.id }
+        let covers = others.filter { $0.hasArt && !$0.isVideo }
+        let picks = [featured].compactMap { $0 } + covers + others.filter { !$0.hasArt || $0.isVideo }
+        return VStack(alignment: .leading, spacing: 16) {
+            chips(Feed.allCases, selection: $feed)
+            if picks.isEmpty { favorites }
+            else {
+                Text("For you").font(.title3.weight(.medium))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 12) {
+                        ForEach(picks) { song in
+                            Button {
+                                player.play(picks.map(\.id), at: picks.firstIndex(of: song) ?? 0)
+                            } label: {
+                                FeatureCard(song: song)
+                                    .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.91, 440) }
+                            }.buttonStyle(.plain)
+                        }
+                    }.scrollTargetLayout()
+                }.scrollTargetBehavior(.viewAligned).scrollClipDisabled()
+                NavigationLink(value: feed == .liked ? MusicRoute.favorites : feed == .new || hot.isEmpty ? .recent : .mostPlayed) {
+                    HStack {
+                        Text(feed == .liked ? "Liked Songs" : feed == .new || hot.isEmpty ? "Recently added" : "Popular").font(.title3.weight(.medium))
+                        Spacer()
+                        Text("Show all").font(.subheadline).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                TrackList(tracks: Array(tracks.prefix(8)), reelSong: $reelSong)
+                    .padding(.top, -10)
             }
         }
-        .padding(.top, 8)
+    }
+
+    private var header: some View {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                Menu {
+                    Button { settings = true } label: { Label("Music Settings", systemImage: "gearshape") }
+                    Button { mode = AppMode.editor.rawValue } label: { Label("Video Editor", systemImage: "film") }
+                } label: {
+                    Image(systemName: "waveform").font(.title2.bold()).frame(width: 50, height: 50)
+                        .liemoGlass(in: Circle(), interactive: true)
+                }.accessibilityLabel("Settings and editor")
+                Spacer()
+                Button { page = .search; searching = true } label: {
+                    Image(systemName: "magnifyingglass").frame(width: 46, height: 46).liemoGlass(in: Circle(), interactive: true)
+                }.accessibilityLabel("Search")
+                Menu {
+                    Button { importing = true } label: { Label("Songs and videos", systemImage: "doc.badge.plus") }
+                    Button { importingFolder = true } label: { Label("A folder", systemImage: "folder.badge.plus") }
+                } label: {
+                    Image(systemName: "plus").frame(width: 46, height: 46).liemoGlass(in: Circle(), interactive: true)
+                }.accessibilityLabel("Import music")
+            }.font(.title3)
+            Text(page == .home ? greeting : page == .library ? "Your library" : page.rawValue)
+                .font(.system(.title, design: .rounded, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        }.padding(.top, 12)
     }
 
     private var empty: some View {
@@ -126,74 +278,110 @@ struct MusicHome: View {
                 .font(.system(size: 15)).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             HStack(spacing: 10) {
                 Button { importing = true } label: { Label("Add songs", systemImage: "doc.badge.plus") }
-                    .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(.black)
+                    .musicButton(prominent: true)
                 Button { importingFolder = true } label: { Label("Add a folder", systemImage: "folder.badge.plus") }
-                    .buttonStyle(.bordered)
+                    .musicButton()
             }
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 70).padding(.horizontal, 12)
+        .frame(maxWidth: .infinity).padding(.vertical, 22).padding(.horizontal, 12)
     }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-            TextField("Songs, artists, albums", text: $search).textInputAutocapitalization(.never).autocorrectionDisabled()
-            if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted) } }
-        }
-        .padding(10).background(Theme.surface2, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var tabs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(MusicTab.allCases) { t in
-                    Button { tab = t } label: {
-                        Text(t.title).font(.system(size: 14, weight: .medium))
-                            .padding(.horizontal, 14).frame(height: 32)
-                            .background(tab == t ? Color.white : Theme.surface2, in: Capsule())
-                            .foregroundStyle(tab == t ? Color.black : Theme.ink)
+    private var categories: some View {
+        VStack(spacing: 0) {
+            ForEach(MusicTab.allCases) { tab in
+                NavigationLink(value: tab) {
+                    HStack(spacing: 14) {
+                        Image(systemName: tab.icon).font(.title2).foregroundStyle(Color(hex: 0xe7bcff)).frame(width: 30)
+                        Text(tab.title).font(.title3)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
                     }
-                }
+                    .frame(minHeight: 52).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Divider().padding(.leading, 44)
             }
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if !search.isEmpty {
-            SearchResults(query: search, reelSong: $reelSong)
-        } else {
-            switch tab {
-            case .songs: SongsTab(reelSong: $reelSong)
-            case .artists:
-                LazyVStack(spacing: 0) {
-                    ForEach(library.artists, id: \.name) { a in
-                        NavigationLink(value: MusicRoute.artist(a.name)) {
-                            GroupRow(art: a.tracks.first(where: \.hasArt)?.id, round: true, title: a.name,
-                                     sub: "\(a.tracks.count) song\(a.tracks.count == 1 ? "" : "s")")
-                        }.buttonStyle(.plain)
-                    }
+    @ViewBuilder private func content(_ tab: MusicTab) -> some View {
+        switch tab {
+        case .songs: SongsTab(reelSong: $reelSong)
+        case .artists:
+            LazyVStack(spacing: 0) {
+                ForEach(library.artists, id: \.name) { a in
+                    NavigationLink(value: MusicRoute.artist(a.name)) {
+                        GroupRow(art: a.tracks.first(where: \.hasArt)?.id, round: true, title: a.name,
+                                 sub: "\(a.tracks.count) song\(a.tracks.count == 1 ? "" : "s")")
+                    }.buttonStyle(.plain)
                 }
-            case .albums: AlbumGrid(albums: library.albums)
-            case .genres:
-                LazyVStack(spacing: 0) {
-                    ForEach(library.genres, id: \.name) { g in
-                        NavigationLink(value: MusicRoute.genre(g.name)) {
-                            GroupRow(art: g.tracks.first(where: \.hasArt)?.id, round: false, title: g.name,
-                                     sub: "\(g.tracks.count) song\(g.tracks.count == 1 ? "" : "s")")
-                        }.buttonStyle(.plain)
-                    }
-                }
-            case .playlists: PlaylistsTab()
-            case .videos: VideoGrid(reelSong: $reelSong)
             }
+        case .albums: AlbumGrid(albums: library.albums)
+        case .genres:
+            LazyVStack(spacing: 0) {
+                ForEach(library.genres, id: \.name) { g in
+                    NavigationLink(value: MusicRoute.genre(g.name)) {
+                        GroupRow(art: g.tracks.first(where: \.hasArt)?.id, round: false, title: g.name,
+                                 sub: "\(g.tracks.count) song\(g.tracks.count == 1 ? "" : "s")")
+                    }.buttonStyle(.plain)
+                }
+            }
+        case .playlists: PlaylistsTab()
+        case .videos: VideoGrid(reelSong: $reelSong)
         }
     }
 }
 
+extension View {
+    @ViewBuilder func musicButton(prominent: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            if prominent {
+                self.buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
+            } else {
+                self.buttonStyle(.glass)
+            }
+        } else {
+            self.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 7)
+                .liemoGlass(in: Capsule(), tint: prominent ? .white.opacity(0.25) : nil)
+        }
+    }
+}
+
+private struct FeatureCard: View {
+    let song: MusicTrack
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(song.title).font(.headline).lineLimit(2)
+                    Text(song.artistName).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Text("Start Listening").font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.horizontal, 14).frame(height: 40)
+                        .liemoGlass(in: Capsule(), interactive: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Artwork(id: song.id, has: song.hasArt, size: min(geo.size.width * 0.44, 148), video: song.isVideo)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+            .padding(16).frame(width: geo.size.width, height: geo.size.height)
+            .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 26))
+        }.frame(height: 180)
+    }
+}
+
 enum MusicTab: String, CaseIterable, Identifiable {
-    case songs, artists, albums, genres, playlists, videos
+    case playlists, artists, albums, songs, videos, genres
+    var icon: String {
+        switch self {
+        case .playlists: "music.note.list"
+        case .artists: "music.mic"
+        case .albums: "square.stack"
+        case .songs: "music.note"
+        case .videos: "music.note.tv"
+        case .genres: "guitars"
+        }
+    }
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String { self == .videos ? "Music Videos" : rawValue.capitalized }
 }
 
 enum MusicRoute: Hashable {
@@ -260,11 +448,11 @@ struct PlayButtons: View {
         HStack(spacing: 8) {
             Button { MusicPlayer.shared.shuffle = false; MusicPlayer.shared.play(ids) } label: {
                 Label("Play", systemImage: "play.fill").font(.system(size: 14, weight: .semibold))
-                    .padding(.horizontal, 14).frame(height: 34).background(Color.white, in: Capsule()).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity, minHeight: 44).liemoGlass(in: Capsule(), interactive: true)
             }
             Button { MusicPlayer.shared.play(ids, at: Int.random(in: 0..<max(1, ids.count)), shuffled: true) } label: {
                 Label("Shuffle", systemImage: "shuffle").font(.system(size: 14, weight: .semibold))
-                    .padding(.horizontal, 14).frame(height: 34).background(Theme.surface2, in: Capsule()).foregroundStyle(Theme.ink)
+                    .frame(maxWidth: .infinity, minHeight: 44).liemoGlass(in: Capsule(), interactive: true)
             }
         }
         .disabled(ids.isEmpty)
@@ -304,21 +492,21 @@ struct TrackRow: View {
     var body: some View {
         let isCurrent = MusicPlayer.shared.current?.id == track.id
         HStack(spacing: 12) {
-            Button(action: play) {
+            Button { if isCurrent { MusicPlayer.shared.toggle() } else { play() } } label: {
                 HStack(spacing: 12) {
                     if let number {
                         Text("\(number)").font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.muted).frame(width: 26)
                     } else {
-                        Artwork(id: track.id, has: track.hasArt, size: 46, video: track.isVideo)
+                        Artwork(id: track.id, has: track.hasArt, size: 58, video: track.isVideo).clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
-                            if isCurrent { Image(systemName: "waveform").font(.system(size: 12)).foregroundStyle(Theme.accent) }
-                            Text(track.title).font(.system(size: 15, weight: .medium)).lineLimit(1)
-                                .foregroundStyle(isCurrent ? Theme.accent : Theme.ink)
-                            if track.favorite { Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(Theme.danger) }
+                            if isCurrent { Image(systemName: "waveform").font(.system(size: 12)).foregroundStyle(Color(hex: 0xe7bcff)) }
+                            Text(track.title).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                                .foregroundStyle(isCurrent ? Color(hex: 0xe7bcff) : Theme.ink)
+                            if track.favorite { Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(Color(hex: 0xe7bcff)) }
                         }
-                        Text("\(track.artistName) · \(track.albumName)").font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+                        Text(track.artistName).font(.subheadline).foregroundStyle(.white.opacity(0.62)).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     Text(clock(track.duration)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.muted)
@@ -327,10 +515,17 @@ struct TrackRow: View {
             }
             .buttonStyle(.plain)
             Menu { actions } label: {
-                Image(systemName: "ellipsis").font(.system(size: 15)).foregroundStyle(Theme.muted).frame(width: 30, height: 40)
+                Image(systemName: isCurrent && MusicPlayer.shared.playing ? "pause.fill" : "play.fill")
+                    .font(.body).frame(width: 44, height: 44)
+                    .liemoGlass(in: Circle(), interactive: true)
+            } primaryAction: {
+                if isCurrent { MusicPlayer.shared.toggle() } else { play() }
             }
+            .menuIndicator(.hidden)
+            .accessibilityLabel(isCurrent && MusicPlayer.shared.playing ? "Pause" : "Play")
+            .accessibilityHint("Hold for song options")
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .contextMenu { actions }
         .sheet(isPresented: $editing) { TrackInfoEditor(track: track).preferredColorScheme(.dark) }
         .sheet(isPresented: $hookEditing) { HookEditor(track: track).preferredColorScheme(.dark) }
@@ -406,13 +601,16 @@ struct Artwork: View {
     @State private var image: UIImage?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: round ? size / 2 : max(6, size * 0.08))
+        let shape = RoundedRectangle(cornerRadius: round ? size / 2 : max(5, size * 0.045))
         ZStack {
             shape.fill(Theme.surface3)
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Image(systemName: video ? "film" : "music.note").font(.system(size: size * 0.36)).foregroundStyle(Theme.muted)
+                let palettes: [UInt32] = [0x8966e5, 0x3aaf9c, 0xf07185, 0xc2a14b, 0x437dbb]
+                let hue = Color(hex: palettes[id.utf8.reduce(0) { $0 + Int($1) } % palettes.count])
+                hue
+                Image(systemName: video ? "film" : "waveform").font(.system(size: size * 0.36)).foregroundStyle(.white.opacity(0.78))
             }
         }
         .frame(width: size, height: size)
@@ -438,7 +636,7 @@ private struct AlbumGrid: View {
                             Artwork(id: a.tracks.first(where: \.hasArt)?.id ?? "", has: a.tracks.contains(where: \.hasArt), size: g.size.width)
                         }
                         .aspectRatio(1, contentMode: .fit)
-                        Text(a.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                        Text(a.tracks.count == 1 && a.tracks.first?.album.isEmpty == true ? a.tracks[0].title : a.name).font(.system(size: 15, weight: .medium)).lineLimit(1)
                         Text(a.artist).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                 }
@@ -556,14 +754,14 @@ struct MusicListPage: View {
         let (title, sub, tracks, numbered, playlist) = resolve(lib)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .bottom, spacing: 14) {
-                    Artwork(id: tracks.first(where: \.hasArt)?.id ?? "", has: tracks.contains(where: \.hasArt), size: 120,
+                VStack(spacing: 8) {
+                    Artwork(id: tracks.first(where: \.hasArt)?.id ?? "", has: tracks.contains(where: \.hasArt), size: 212,
                             round: { if case .artist = route { return true } else { return false } }())
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(.system(size: 22, weight: .bold)).lineLimit(2)
-                        Text(sub).font(.system(size: 14)).foregroundStyle(Theme.muted)
-                    }
+                        .shadow(color: .black.opacity(0.35), radius: 12, y: 6).padding(.bottom, 8)
+                    Text(title).font(.title2.bold()).lineLimit(2)
+                    Text(sub).font(.subheadline).foregroundStyle(.secondary)
                 }
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 PlayButtons(ids: tracks.map(\.id))
                 if let playlist, editing {
                     List {
@@ -590,7 +788,7 @@ struct MusicListPage: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 100)
+            .padding(.bottom, 24)
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
@@ -626,7 +824,7 @@ struct MusicListPage: View {
             let t = MusicLibrary.albumOrder(lib.songs.filter { $0.albumKey == key })
             let parts = key.components(separatedBy: "\u{1}")
             let year = t.map(\.year).max() ?? 0
-            return (parts[0], [parts.count > 1 ? parts[1] : "", year > 0 ? String(year) : "", count(t)].filter { !$0.isEmpty }.joined(separator: " · "), t, true, nil)
+            return (t.count == 1 && t.first?.album.isEmpty == true ? t[0].title : parts[0], [parts.count > 1 ? parts[1] : "", year > 0 ? String(year) : "", count(t)].filter { !$0.isEmpty }.joined(separator: " · "), t, true, nil)
         case .genre(let g):
             let t = SongSort.artist.apply(lib.songs.filter { $0.genreName == g })
             return (g, count(t), t, false, nil)
@@ -694,13 +892,13 @@ struct MiniPlayer: View {
         let p = MusicPlayer.shared
         if let t = p.current {
             HStack(spacing: 12) {
-                Artwork(id: t.id, has: t.hasArt, size: 44, video: t.isVideo)
+                Artwork(id: t.id, has: t.hasArt, size: 40, video: t.isVideo)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(t.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text(t.title).font(.system(size: 16, weight: .medium)).lineLimit(1)
                     HStack(spacing: 6) {
                         Text(t.artistName).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
                         if !p.sound.isNormal { Text(String(format: "%.2g×", p.sound.speed)).font(.system(size: 10, weight: .semibold)).padding(.horizontal, 5).background(Theme.surface3, in: Capsule()) }
-                        if p.looping { Image(systemName: "repeat").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent) }
+                        if p.looping { Image(systemName: "repeat").font(.system(size: 10, weight: .bold)).foregroundStyle(Color(hex: 0xe7bcff)) }
                     }
                 }
                 Spacer(minLength: 0)
@@ -712,19 +910,12 @@ struct MiniPlayer: View {
                         .frame(width: 40, height: 40)
                 }
                 .accessibilityLabel(p.playing ? "Pause" : "Play")
-                Button { p.next() } label: { Image(systemName: "forward.fill").font(.system(size: 17)).frame(width: 36, height: 40) }
+                Button { p.next() } label: { Image(systemName: "forward.fill").font(.system(size: 21)).frame(width: 44, height: 40) }
                     .accessibilityLabel("Next")
             }
             .foregroundStyle(Theme.ink)
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .liemoGlass(in: RoundedRectangle(cornerRadius: 22))
-            .overlay(alignment: .bottom) {
-                GeometryReader { g in
-                    Capsule().fill(Theme.ink.opacity(0.8))
-                        .frame(width: g.size.width * (p.duration > 0 ? min(1, p.time / p.duration) : 0), height: 2)
-                }
-                .frame(height: 2).padding(.horizontal, 14)
-            }
+            .padding(.leading, 10).padding(.trailing, 14).padding(.vertical, 9)
+            .liemoGlass(in: RoundedRectangle(cornerRadius: 29))
             .contentShape(Rectangle())
             .onTapGesture(perform: open)
         }
