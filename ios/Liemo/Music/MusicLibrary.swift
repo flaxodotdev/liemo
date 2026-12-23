@@ -215,12 +215,12 @@ final class MusicLibrary {
                     let dest = Self.unique(root.appendingPathComponent(url.lastPathComponent, isDirectory: true))
                     guard let e = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { continue }
                     let base = url.standardizedFileURL.path
-                    for case let f as URL in e where Self.isMedia(f) {
+                    for case let f as URL in e where Self.isMedia(f) || f.pathExtension.lowercased() == "lrc" {
                         var rel = f.standardizedFileURL.path
                         if rel.hasPrefix(base) { rel.removeFirst(base.count) }
                         let to = dest.appendingPathComponent(rel.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
                         try? fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        if (try? fm.copyItem(at: f, to: to)) != nil { n += 1 }
+                        if (try? fm.copyItem(at: f, to: to)) != nil && Self.isMedia(f) { n += 1 }
                     }
                 } else if Self.isMedia(url) {
                     let dir = root.appendingPathComponent("Imported", isDirectory: true)

@@ -4,6 +4,13 @@ What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
 ## Unreleased
 
+## 0.10.7
+
+### Music on iPhone and iPad
+- Tap a synced lyric to jump to that line. Scroll freely and tap Follow lyrics to return to the current line.
+- Find lyrics for all songs in Music Settings and track how many have synced or plain lyrics. Folder imports now keep LRC files.
+- Preview a public Spotify album or playlist link and create a playlist from matching songs already on your device. Public previews may omit tracks.
+
 ## 0.10.6
 
 ### New

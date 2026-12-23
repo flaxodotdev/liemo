@@ -1,6 +1,6 @@
 [package]
 name = "rayna"
-version = "0.10.6"
+version = "0.10.7"
 edition = "2021"
 description = "Rayna video editor, native (GPUI)"
 

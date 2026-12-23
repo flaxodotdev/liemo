@@ -1,4 +1,5 @@
 import AVKit
+import CryptoKit
 import PhotosUI
 import SwiftUI
 
@@ -37,7 +38,7 @@ struct NowPlayingView: View {
                                 .frame(width: 28, height: 3)
                                 .padding(.bottom, 3)
                                 .accessibilityHidden(true)
-                            Text("Playing from your music").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                            Text(lyricsOpen ? "LYRICS" : t.album.isEmpty ? "YOUR MUSIC" : t.album.uppercased()).font(.caption2.bold()).tracking(1.3).lineLimit(1).foregroundStyle(Theme.muted)
                             if !p.sound.isNormal { Text(soundLabel(p.sound)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent) }
                         }
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -49,7 +50,7 @@ struct NowPlayingView: View {
                     }
                     Spacer(minLength: 0)
                     if lyricsOpen {
-                        PlaybackLyrics(track: t).id(t.id)
+                        PlaybackLyrics(track: t).id([t.id, t.title, t.artist, String(t.modified), String(t.size)])
                     } else {
                         stage(t)
                     }
@@ -347,7 +348,7 @@ private struct PlaybackLyrics: View {
     let track: MusicTrack
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loaded = false
-    @State private var lookingUp = false
+    @State private var browsing = false
     @State private var lookupAttempt = 0
     @State private var analyzing = false
     @State private var plain = ""
@@ -357,17 +358,16 @@ private struct PlaybackLyrics: View {
     var body: some View {
         Group {
             if !loaded {
-                if lookingUp {
-                    ProgressView("Finding lyrics…")
-                } else {
-                    ProgressView()
-                }
+                ProgressView("Finding lyrics…")
             } else if !lines.isEmpty {
                 syncedLyrics
             } else if !plain.isEmpty {
                 ScrollView {
+                    Label("Unsynced lyrics", systemImage: "text.alignleft")
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Text(plain)
-                        .font(.title3.weight(.semibold))
+                        .font(.title2.bold()).lineSpacing(9)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(18)
@@ -387,86 +387,102 @@ private struct PlaybackLyrics: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .liemoGlass(in: RoundedRectangle(cornerRadius: 28))
+        .background {
+            RoundedRectangle(cornerRadius: 24)
+                .fill(.linearGradient(colors: [Theme.accent.opacity(0.26), .black.opacity(0.35)],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
         .task(id: lookupAttempt) { await loadLyrics() }
     }
 
-    private var cacheURL: URL {
-        URL.cachesDirectory
-            .appendingPathComponent("PlaybackLyrics", isDirectory: true)
-            .appendingPathComponent("\(track.id)-\(track.size)-\(track.modified).json")
+    static func cacheURL(_ track: MusicTrack) -> URL {
+        let metadata = SHA256.hash(data: Data((track.artist + "\u{0}" + track.title).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return URL.cachesDirectory.appendingPathComponent("PlaybackLyrics", isDirectory: true)
+            .appendingPathComponent("\(track.id)-\(track.size)-\(track.modified)-\(metadata).json")
+    }
+
+    static func resolve(_ track: MusicTrack, retry: Bool = false) async -> SongMatcher.Fetched {
+        let sidecar = track.url.deletingPathExtension().appendingPathExtension("lrc")
+        if let text = try? String(contentsOf: sidecar, encoding: .utf8),
+           !SongLibrary.parseLRC(text).isEmpty { return .init(synced: text, plain: nil) }
+
+        let cache = cacheURL(track)
+        let cached = (try? Data(contentsOf: cache)).flatMap { try? JSONDecoder().decode(SongMatcher.Fetched.self, from: $0) }
+        if let cached, !cached.syncedLines.isEmpty { return cached }
+        let embedded = try? await AVURLAsset(url: track.url).load(.lyrics)
+        if let embedded, !SongLibrary.parseLRC(embedded).isEmpty { return .init(synced: embedded, plain: nil) }
+        let local = embedded?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallback = SongMatcher.Fetched(synced: nil, plain: local.isEmpty ? cached?.plain : local)
+        if !retry, cached != nil { return fallback }
+        guard !Task.isCancelled else { return fallback }
+        let (_, result) = await SongMatcher.identify(
+            url: track.url, fallbackName: track.title, fallbackArtist: track.artist,
+            duration: track.duration > 0 ? track.duration : nil
+        )
+        guard !Task.isCancelled, result.anyText != nil else { return fallback }
+        if let data = try? JSONEncoder().encode(result) {
+            try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: cache, options: .atomic)
+        }
+        return result.syncedLines.isEmpty && fallback.anyText != nil ? fallback : result
     }
 
     private func loadLyrics() async {
         loaded = false
-        defer { loaded = true; lookingUp = false }
-
-        let sidecar = track.url.deletingPathExtension().appendingPathExtension("lrc")
-        if let text = try? String(contentsOf: sidecar, encoding: .utf8) {
-            lines = SongLibrary.parseLRC(text)
-            if !lines.isEmpty { return }
-        }
-
-        let text = try? await AVURLAsset(url: track.url).load(.lyrics)
+        let result = await Self.resolve(track, retry: lookupAttempt > 0)
         guard !Task.isCancelled else { return }
-        let embedded = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !embedded.isEmpty {
-            lines = SongLibrary.parseLRC(embedded)
-            if lines.isEmpty { plain = embedded }
-            return
+        lines = result.syncedLines
+        plain = result.plain?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        loaded = true
+        if lines.isEmpty && plain.isEmpty && peaks.isEmpty {
+            analyzing = true
+            defer { analyzing = false }
+            peaks = await HookFinder.analyze(track.url, bins: 640)?.peaks ?? []
         }
-
-        let cache = cacheURL
-        if let data = try? Data(contentsOf: cache),
-           let cached = try? JSONDecoder().decode(SongMatcher.Fetched.self, from: data),
-           show(cached) { return }
-
-        lookingUp = true
-        let (_, lyrics) = await SongMatcher.identify(
-            url: track.url, fallbackName: track.title, fallbackArtist: track.artist,
-            duration: track.duration > 0 ? track.duration : nil
-        )
-        guard !Task.isCancelled else { return }
-        if show(lyrics) {
-            if let data = try? JSONEncoder().encode(lyrics) {
-                try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: cache, options: .atomic)
-            }
-        } else {
-            loaded = true
-            lookingUp = false
-            if peaks.isEmpty {
-                analyzing = true
-                defer { analyzing = false }
-                let analysis = await HookFinder.analyze(track.url, bins: 640)
-                guard !Task.isCancelled else { return }
-                peaks = analysis?.peaks ?? []
-            }
-        }
-    }
-
-    private func show(_ lyrics: SongMatcher.Fetched) -> Bool {
-        lines = lyrics.syncedLines
-        plain = lyrics.plain?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return !lines.isEmpty || !plain.isEmpty
     }
 
     private var syncedLyrics: some View {
-        let active = lines.lastIndex { $0.time <= MusicPlayer.shared.time }
+        let player = MusicPlayer.shared
+        let active = lines.lastIndex { $0.time <= player.time }
         return ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(lines.indices, id: \.self) { index in
-                        Text(lines[index].text)
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.white.opacity(active == index ? 1 : 0.55))
-                            .id(index)
+                        let line = lines[index]
+                        Button {
+                            browsing = false
+                            Task {
+                                if player.looping && track.hook?.contains(line.time) != true {
+                                    await player.setLooping(false)
+                                }
+                                guard player.current?.id == track.id else { return }
+                                player.seek(to: line.time)
+                            }
+                        } label: {
+                            Text(line.text)
+                                .font(.title.weight(.bold))
+                                .foregroundStyle(.white.opacity(active == index ? 1 : index < (active ?? 0) ? 0.48 : 0.7))
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.vertical, 7).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Seek to " + clock(line.time))
+                        .id(index)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
+                .padding(20)
             }
-            .onChange(of: active, initial: true) { _, index in
+            .scrollIndicators(.hidden)
+            .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in browsing = true })
+            .overlay(alignment: .bottomTrailing) {
+                if browsing {
+                    Button("Follow lyrics", systemImage: "scope") { browsing = false }
+                        .font(.footnote.bold()).buttonStyle(.borderedProminent).clipShape(Capsule()).padding(12)
+                }
+            }
+            .onChange(of: browsing ? nil : (active ?? 0), initial: true) { _, index in
                 guard let index else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
                     scroll.scrollTo(index, anchor: .center)
@@ -812,6 +828,11 @@ struct MusicSettingsView: View {
     @AppStorage("music-per-song-sound") private var perSong = false
     @AppStorage("music-start-at-hook") private var startAtHook = false
     @State private var rescanning = false
+    @State private var fetching = false
+    @State private var completed = 0
+    @State private var timed = 0
+    @State private var untimed = 0
+    @State private var total = 0
 
     var body: some View {
         let lib = MusicLibrary.shared
@@ -829,6 +850,19 @@ struct MusicSettingsView: View {
                     Toggle("Shuffle", isOn: Binding(get: { p.shuffle }, set: { p.shuffle = $0 }))
                 } header: { Text("Playing") } footer: {
                     Text("With “Remember each song's sound” on, speed, pitch, reverb and EQ stick to the song you set them on. Off, they apply to everything.")
+                }
+                Section {
+                    Button(fetching ? "Stop lookup" : "Find lyrics for all songs") {
+                        fetching.toggle()
+                    }
+                    .disabled(!fetching && lib.songs.isEmpty)
+                    if total > 0 {
+                        ProgressView(value: Double(completed), total: Double(total))
+                        Text("\(completed)/\(total) checked · \(timed) synced · \(untimed) plain · \(completed - timed - untimed) missing")
+                            .font(.footnote)
+                    }
+                } header: { Text("Lyrics") } footer: {
+                    Text("Checks local lyrics first, then uses Shazam and LRCLIB for missing timings. Keep settings open during lookup. Synced results are cached on this device.")
                 }
                 Section {
                     LabeledContent("Songs", value: "\(lib.songs.count)")
@@ -853,6 +887,23 @@ struct MusicSettingsView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Theme.bg)
+            .task(id: fetching) {
+                guard fetching else { return }
+                let songs = lib.songs
+                total = songs.count
+                completed = 0
+                timed = 0
+                untimed = 0
+                for song in songs {
+                    guard !Task.isCancelled else { return }
+                    let result = await PlaybackLyrics.resolve(song, retry: true)
+                    guard !Task.isCancelled else { return }
+                    if !result.syncedLines.isEmpty { timed += 1 }
+                    else if result.anyText != nil { untimed += 1 }
+                    completed += 1
+                }
+                fetching = false
+            }
             .navigationTitle("Music settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

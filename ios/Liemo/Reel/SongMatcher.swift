@@ -175,14 +175,16 @@ enum SongMatcher {
         guard !Task.isCancelled else { return (match, empty) }
 
         let length = duration ?? (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.processingFormat.sampleRate }
+        var plain = empty
         let candidates = match.title == fallback.title && match.artist == fallback.artist ? [match] : [match, fallback]
         for candidate in candidates where !candidate.title.isEmpty {
             guard !Task.isCancelled else { break }
             if let lyrics = try? await fetchLyrics(artist: candidate.artist, track: candidate.title, duration: length),
                lyrics.anyText != nil {
-                return (match, lyrics)
+                if !lyrics.syncedLines.isEmpty { return (match, lyrics) }
+                if plain.anyText == nil { plain = lyrics }
             }
         }
-        return (match, empty)
+        return (match, plain)
     }
 }

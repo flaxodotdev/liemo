@@ -480,6 +480,7 @@ private struct VideoGrid: View {
 }
 
 private struct PlaylistsTab: View {
+    @State private var importingLink = false
     @State private var naming = false
     @State private var name = ""
     var body: some View {
@@ -495,6 +496,12 @@ private struct PlaylistsTab: View {
                 .padding(.vertical, 6).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            Button { importingLink = true } label: {
+                Label("Match Spotify link", systemImage: "link")
+                    .font(.subheadline.weight(.medium)).padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .sheet(isPresented: $importingLink) { SpotifyMatchSheet() }
             smart(.favorites, "Favorites", "heart.fill", lib.tracks.filter(\.favorite).count)
             smart(.recent, "Recently added", "clock", min(50, lib.tracks.count))
             smart(.mostPlayed, "Most played", "flame", lib.tracks.filter { $0.plays > 0 }.prefix(50).count)
@@ -728,4 +735,130 @@ func clock(_ t: Double) -> String {
     guard t.isFinite, t >= 0 else { return "0:00" }
     let s = Int(t.rounded(.down))
     return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+}
+
+// Read only the public embed's track metadata. Never load the web player or preview URLs.
+private struct SpotifyCollection: Decodable {
+    struct Entry: Decodable {
+        let title: String
+        let subtitle: String?
+    }
+    let title: String
+    let trackList: [Entry]
+
+    static func endpoint(_ input: String) -> URL? {
+        guard let url = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme == "https", url.host == "open.spotify.com" else { return nil }
+        var path = url.path.split(separator: "/")
+        if path.first?.hasPrefix("intl-") == true { path.removeFirst() }
+        guard path.count == 2, ["album", "playlist"].contains(path[0]),
+              path[1].count == 22, path[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        return URL(string: "https://open.spotify.com/embed/\(path[0])/\(path[1])")
+    }
+
+    static func parse(_ html: String) throws -> Self {
+        guard let tag = html.range(of: "id=\"__NEXT_DATA__\""),
+              let start = html[tag.upperBound...].firstIndex(of: ">"),
+              let end = html[start...].range(of: "</script>") else { throw URLError(.cannotParseResponse) }
+        struct Page: Decodable {
+            struct Props: Decodable {
+                struct State: Decodable {
+                    struct DataRoot: Decodable {
+                        struct Root: Decodable { let entity: SpotifyCollection }
+                        let data: Root
+                    }
+                    let state: DataRoot
+                }
+                let pageProps: State
+            }
+            let props: Props
+        }
+        let json = Data(html[html.index(after: start)..<end.lowerBound].utf8)
+        return try JSONDecoder().decode(Page.self, from: json).props.pageProps.state.data.entity
+    }
+
+    func matches(_ songs: [MusicTrack]) -> [String?] {
+        func key(_ value: String) -> String {
+            value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                .filter { $0.isLetter || $0.isNumber }
+        }
+        let byTitle = Dictionary(grouping: songs) { key($0.title) }
+        return trackList.map { entry in
+            let artist = key(entry.subtitle ?? "")
+            guard !artist.isEmpty, !key(entry.title).isEmpty else { return nil }
+            let candidates = byTitle[key(entry.title)]?.filter { key($0.artist) == artist } ?? []
+            return candidates.count == 1 ? candidates.first?.id : nil
+        }
+    }
+}
+
+private struct SpotifyMatchSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var request: URL?
+    @State private var collection: SpotifyCollection?
+    @State private var message = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Spotify album or playlist URL", text: $link)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .disabled(request != nil)
+                        .onChange(of: link) { collection = nil; message = "" }
+                    if request != nil { ProgressView("Checking tracks…") }
+                    else {
+                        Button("Preview matches") {
+                            collection = nil
+                            request = SpotifyCollection.endpoint(link)
+                            message = request == nil ? "Paste an open.spotify.com album or playlist link." : ""
+                        }
+                    }
+                    if !message.isEmpty { Text(message).font(.footnote) }
+                } footer: {
+                    Text("Uses Spotify’s public preview, which may omit tracks. Only songs already in your library with a unique title and artist match are added. No audio is downloaded.")
+                }
+                if let collection {
+                    let library = MusicLibrary.shared
+                    let matches = collection.matches(library.songs)
+                    let ids = matches.compactMap { $0 }
+                    Section(collection.title) {
+                        Button("Create playlist (\(ids.count) of \(matches.count) matched)") {
+                            library.newPlaylist(collection.title, tracks: ids)
+                            dismiss()
+                        }.disabled(ids.isEmpty)
+                        ForEach(matches.indices, id: \.self) { i in
+                            let entry = collection.trackList[i]
+                            Label {
+                                VStack(alignment: .leading) {
+                                    Text(entry.title)
+                                    Text(entry.subtitle ?? "").foregroundStyle(.secondary).font(.caption)
+                                }
+                            } icon: {
+                                Image(systemName: matches[i] == nil ? "minus.circle" : "checkmark.circle.fill")
+                                    .accessibilityLabel(matches[i] == nil ? "Unmatched" : "Matched")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Match Spotify link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Cancel") { dismiss() } }
+            .task(id: request) {
+                guard let request else { return }
+                defer { self.request = nil }
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: URLRequest(url: request, timeoutInterval: 15))
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                    let result = try SpotifyCollection.parse(String(decoding: data, as: UTF8.self))
+                    guard !result.trackList.isEmpty else { throw URLError(.zeroByteResource) }
+                    collection = result
+                } catch {
+                    message = "Couldn’t read this preview. Check your connection and that the link is public."
+                }
+            }
+        }
+    }
 }
