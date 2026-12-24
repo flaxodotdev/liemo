@@ -43,64 +43,9 @@ struct MusicHome: View {
     private var player: MusicPlayer { .shared }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    header
-                    if let status = library.status {
-                        HStack { ProgressView(); Text(status).font(.footnote) }
-                    }
-                    switch page {
-                    case .home:
-                        if library.tracks.isEmpty {
-                            if library.status == nil { empty }
-                        } else { highlights }
-                    case .library:
-                        chips(Shelf.allCases, selection: $shelf)
-                        switch shelf {
-                        case .all:
-                            if library.tracks.isEmpty { empty }
-                            else { TrackList(tracks: SongSort.title.apply(library.tracks), reelSong: $reelSong) }
-                        case .liked: favorites
-                        case .playlists: content(.playlists)
-                        case .artists: content(.artists)
-                        case .albums: content(.albums)
-                        case .genres: content(.genres)
-                        case .videos: content(.videos)
-                        }
-                    case .favorites:
-                        favorites
-                    case .search:
-                        HStack {
-                            Image(systemName: "magnifyingglass")
-                            TextField("Songs, artists, albums", text: $search)
-                                .focused($searching).autocorrectionDisabled().submitLabel(.search).onSubmit { searching = false }.onAppear { searching = true }
-                            if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") } }
-                            if searching { Button("Done") { searching = false } }
-                        }.padding(14).liemoGlass(in: Capsule())
-                        if search.isEmpty { categories }
-                        else { SearchResults(query: search, reelSong: $reelSong) }
-                    }
-                }
-                .padding(.horizontal, 20).padding(.bottom, 24)
-            }
-            .id(page)
-            .background(Theme.bg.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .scrollDismissesKeyboard(.immediately)
-            .refreshable { await library.scan() }
-            .navigationDestination(for: MusicTab.self) { tab in
-                ScrollView {
-                    content(tab).padding(.horizontal, 20).padding(.bottom, 24)
-                }
-                .background(Theme.bg.ignoresSafeArea())
-                .navigationTitle(tab.title)
-            }
-            .navigationDestination(for: MusicRoute.self) { r in
-                MusicListPage(route: r, reelSong: $reelSong)
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
+        // Reserve the controls' actual height so rows cannot scroll underneath them.
+        VStack(spacing: 0) {
+            browsingStack.clipped()
             VStack(spacing: 10) {
                 if player.current != nil { MiniPlayer { nowPlaying = true } }
                 if !searching {
@@ -118,6 +63,7 @@ struct MusicHome: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 6)
         }
+        .background(Theme.bg.ignoresSafeArea())
         .tint(.white)
         .task {
             await library.scan()
@@ -159,6 +105,66 @@ struct MusicHome: View {
         .alert("Music", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) {
             Button("OK") { player.error = nil }
         } message: { Text(player.error ?? "") }
+    }
+
+    private var browsingStack: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    if let status = library.status {
+                        HStack { ProgressView(); Text(status).font(.footnote) }
+                    }
+                    switch page {
+                    case .home:
+                        if library.tracks.isEmpty {
+                            if library.status == nil { empty }
+                        } else { highlights }
+                    case .library:
+                        chips(Shelf.allCases, selection: $shelf)
+                        switch shelf {
+                        case .all:
+                            if library.tracks.isEmpty { empty }
+                            else { TrackList(tracks: SongSort.title.apply(library.tracks), reelSong: $reelSong) }
+                        case .liked: favorites
+                        case .playlists: content(.playlists)
+                        case .artists: content(.artists)
+                        case .albums: content(.albums)
+                        case .genres: content(.genres)
+                        case .videos: content(.videos)
+                        }
+                    case .favorites:
+                        favorites
+                    case .search:
+                        HStack {
+                            Image(systemName: "magnifyingglass")
+                            TextField("Songs, artists, albums", text: $search)
+                                .focused($searching).autocorrectionDisabled().submitLabel(.search).onSubmit { searching = false }.onAppear { searching = true }
+                            if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") } }
+                            if searching { Button("Done") { searching = false } }
+                        }.padding(14).liemoGlass(in: Capsule())
+                        if search.isEmpty { categories }
+                        else { SearchResults(query: search, reelSong: $reelSong) }
+                    }
+                }
+                .padding(.horizontal, 20).padding(.bottom, 12)
+            }
+            .id(page)
+            .background(Theme.bg.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+            .scrollDismissesKeyboard(.immediately)
+            .refreshable { await library.scan() }
+            .navigationDestination(for: MusicTab.self) { tab in
+                ScrollView {
+                    content(tab).padding(.horizontal, 20).padding(.bottom, 12)
+                }
+                .background(Theme.bg.ignoresSafeArea())
+                .navigationTitle(tab.title)
+            }
+            .navigationDestination(for: MusicRoute.self) { r in
+                MusicListPage(route: r, reelSong: $reelSong)
+            }
+        }
     }
 
     private func dockItem(_ item: Page) -> some View {
@@ -788,7 +794,7 @@ struct MusicListPage: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 24)
+            .padding(.bottom, 12)
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)

@@ -4,6 +4,11 @@ What's new in each Liemo release, on the Mac, Windows, Linux, iPhone and iPad.
 
 ## Unreleased
 
+## 0.10.9
+
+### Music on iPhone and iPad
+- Fixed an issue where the mini player and navigation bar covered the last song in a list. You can now scroll the entire row into view and tap Play.
+
 ## 0.10.8
 
 ### Music on iPhone and iPad
